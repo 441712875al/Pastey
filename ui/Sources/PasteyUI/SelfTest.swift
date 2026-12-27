@@ -69,6 +69,7 @@ enum SelfTest {
 
         add(0.0) {
             check("engine state loaded", !model.state.configPath.isEmpty && model.state.items.count >= 6)
+            check("status bar controller is wired to the panel", status.panelController != nil)
             check("open hotkey registered", model.activeShortcut(.history) != nil)
             check("screenshot hotkey registered", model.activeShortcut(.screenshot) != nil)
             panel.showPopup()
