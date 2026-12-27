@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panelController = PanelController(model: model)
         statusController = StatusBarController(model: model)
         panelController.statusController = statusController
+        statusController.panelController = panelController
         editorManager = ScreenshotEditorManager(model: model)
         model.isScreenshotEditorVisible = { [weak self] in self?.editorManager.isEditorVisible == true }
         model.onScreenshotCaptured = { [weak self] url in
