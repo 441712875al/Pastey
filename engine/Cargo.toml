@@ -1,6 +1,6 @@
 [package]
 name = "pastey-engine"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.89"
 description = "Rust engine for Pastey: clipboard monitoring, SQLite history, search and configuration."

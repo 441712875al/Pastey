@@ -5,11 +5,6 @@ import AppKit
 final class StatusBarController: NSObject {
     private let model: AppModel
     private let statusItem: NSStatusItem
-    private lazy var logo: NSImage = {
-        let image = AppInfo.icon.copy() as? NSImage ?? NSImage(size: NSSize(width: 19, height: 19))
-        image.size = NSSize(width: 19, height: 19)
-        return image
-    }()
     weak var panelController: PanelController?
 
     init(model: AppModel) {
@@ -57,8 +52,9 @@ final class StatusBarController: NSObject {
             }
         }
 
-        let showBrand = symbol == MenuIcon.pastey.symbol && model.config.menuIcon == .pastey
-        if let image = showBrand ? logo : Self.symbol(symbol, pointSize: 15.5, weight: .medium) {
+        // All menu bar states use template symbols so they follow the system
+        // menu bar appearance instead of the colored app icon.
+        if let image = Self.symbol(symbol, pointSize: 15.5, weight: .medium) {
             button.image = image
             button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
         } else {
