@@ -1,0 +1,40 @@
+[package]
+name = "pastey-engine"
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Rust engine for Pastey: clipboard monitoring, SQLite history, search and configuration."
+license = "MIT"
+
+[dependencies]
+base64 = "0.22"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", features = [
+    "NSGraphics",
+    "NSImage",
+    "NSImageRep",
+    "NSPasteboardItem",
+    "NSWorkspace",
+    "objc2-core-foundation",
+] }
+objc2-core-foundation = "0.3.2"
+objc2-foundation = { version = "0.3.2", features = [
+    "NSData",
+    "NSDictionary",
+    "NSGeometry",
+    "NSObject",
+    "NSRange",
+    "NSString",
+    "std",
+] }
+regex = "1.13"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
