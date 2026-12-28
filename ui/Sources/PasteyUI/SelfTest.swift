@@ -78,13 +78,13 @@ enum SelfTest {
         }
         add(0.3) {
             check("search field visible", model.showSearch)
-            model.setQuery("maccy")
+            model.setQuery("github")
         }
         add(0.45) {
-            check("typing updates query", model.query == "maccy")
+            check("typing updates query", model.query == "github")
             check(
-                "fuzzy search finds Maccy URL",
-                model.state.visible.count == 1 && (model.item(model.state.visible[0])?.text?.contains("Maccy") ?? false)
+                "fuzzy search finds the project URL",
+                model.state.visible.count == 1 && (model.item(model.state.visible[0])?.text?.hasPrefix("https://github.com/") ?? false)
             )
             check("count pill source updates", model.state.visible.count == 1)
             model.setQuery("")

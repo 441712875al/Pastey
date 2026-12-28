@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Native Liquid Glass surface on macOS 26+, with a layered frosted fallback
-/// for older systems so the panel keeps the same translucent look.
+/// macOS 26 及以上使用原生液态玻璃，早期系统使用磨砂材质。
 struct GlassBackdrop<S: InsettableShape>: View {
     enum Style { case regular, clear }
 
@@ -52,12 +51,11 @@ struct GlassBackdrop<S: InsettableShape>: View {
     }
 }
 
-/// Embeds an AppKit NSGlassEffectView as a window background on macOS 26+.
+/// 在 macOS 26 及以上用 NSGlassEffectView 绘制窗口背景。
 struct GlassEffectBacking: NSViewRepresentable {
     let cornerRadius: CGFloat
     var tint: NSColor? = nil
     var clear = false
-    var interactive = false
 
     func makeNSView(context: Context) -> NSView {
         if #available(macOS 26.0, *) {
@@ -65,9 +63,6 @@ struct GlassEffectBacking: NSViewRepresentable {
             view.cornerRadius = cornerRadius
             view.style = clear ? .clear : .regular
             view.tintColor = tint
-            if #available(macOS 27.0, *) {
-                view.effectIsInteractive = interactive
-            }
             let content = NSView()
             content.wantsLayer = true
             content.layer?.backgroundColor = NSColor.clear.cgColor
@@ -82,9 +77,6 @@ struct GlassEffectBacking: NSViewRepresentable {
             view.cornerRadius = cornerRadius
             view.style = clear ? .clear : .regular
             view.tintColor = tint
-            if #available(macOS 27.0, *) {
-                view.effectIsInteractive = interactive
-            }
         }
     }
 }

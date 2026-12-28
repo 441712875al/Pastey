@@ -47,11 +47,11 @@ struct HistoryView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Kept in the hierarchy even when hidden so the search field keeps
-            // keyboard focus for the "during search" visibility mode.
+            // 隐藏搜索框时仍保留键盘焦点，支持直接输入唤起搜索。
             HeaderView()
                 .frame(height: Metrics.headerHeight)
                 .opacity(model.showSearch ? 1 : 0)
+                .accessibilityHidden(!model.showSearch)
                 .allowsHitTesting(model.showSearch)
                 .frame(height: model.showSearch ? Metrics.headerHeight : 0, alignment: .top)
                 .clipped()
@@ -110,6 +110,7 @@ struct HeaderView: View {
                     }
                     .buttonStyle(.plain)
                     .help(model.t("Clear search", "清除搜索"))
+                    .accessibilityLabel(model.t("Clear search", "清除搜索"))
                 }
             }
             .padding(.horizontal, 12)
@@ -131,8 +132,10 @@ struct HeaderView: View {
             )
             .animation(.easeOut(duration: 0.15), value: searchFocused)
 
-            Text("\(model.state.visible.count)")
-                .font(.system(size: 11.5, weight: .regular, design: .rounded))
+            let visible = model.visibleIDs.count
+            let total = model.state.items.count
+            Text(model.query.isEmpty ? "\(visible)" : "\(visible) / \(total)")
+                .font(.system(size: 11.5, weight: .medium, design: .rounded).monospacedDigit())
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)
                 .frame(minWidth: 26, minHeight: 24)
@@ -145,6 +148,8 @@ struct HeaderView: View {
                     )
                 )
                 .help(model.t("Items shown", "当前显示条目数"))
+                .accessibilityLabel(model.t("Items shown", "当前显示条目数"))
+                .accessibilityValue(model.t("\(visible) of \(total)", "共 \(total) 条，显示 \(visible) 条"))
         }
         .padding(.horizontal, 14)
         .frame(height: Metrics.headerHeight)
@@ -167,22 +172,26 @@ struct HistoryListView: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(model.visibleIDs.enumerated()), id: \.element) { index, id in
+                    ForEach(model.visibleIDs, id: \.self) { id in
                         if let item = model.item(id) {
-                            HistoryRow(item: item, isSelected: index == model.selectedIndex)
+                            HistoryRow(item: item, isSelected: id == model.selectedID)
                                 .id(id)
-                                .onTapGesture { model.clickItem(id) }
                         }
                     }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
             }
-            .onChange(of: model.selectedIndex) { _, _ in
-                if let id = model.selectedID {
+            .onChange(of: model.selectedID) { _, selectedID in
+                if let id = selectedID {
                     withAnimation(.easeOut(duration: 0.12)) {
                         proxy.scrollTo(id, anchor: .center)
                     }
+                }
+            }
+            .onChange(of: model.query) { _, _ in
+                if let first = model.visibleIDs.first {
+                    proxy.scrollTo(first, anchor: .top)
                 }
             }
         }
@@ -195,61 +204,84 @@ struct HistoryRow: View {
     let isSelected: Bool
     @State private var isHovered = false
 
-    private var showsLeadingIcon: Bool {
-        item.kind == "image" || item.kind == "files"
+    private var swatchColor: NSColor? {
+        guard model.config.showHexColorSwatch, item.kind == "text", let text = item.text else { return nil }
+        return parseHexColor(text)
     }
 
     var body: some View {
         let lang = model.lang
-        HStack(spacing: 10) {
-            if showsLeadingIcon {
-                LeadingIconTile(item: item)
+        let title = primaryLine(item, special: model.config.showSpecialSymbols, lang: lang)
+        let details = secondaryLine(item, lang: lang, showSpecial: model.config.showSpecialSymbols)
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+
+        Button {
+            model.clickItem(item.id)
+        } label: {
+            HStack(spacing: 10) {
+                if item.kind == "image" || item.kind == "files" {
+                    LeadingIconTile(item: item)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(details)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                if let swatchColor {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(Color(nsColor: swatchColor))
+                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.18)))
+                        .frame(width: 15, height: 15)
+                }
+
+                if item.pinned {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 5, height: 5)
+                        .padding(.trailing, 4)
+                        .help(model.t("Pinned", "已固定"))
+                }
             }
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(primaryLine(item, special: model.config.showSpecialSymbols, lang: lang))
-                    .font(.system(size: 13.5, weight: .regular))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text(secondaryLine(item, lang: lang, showSpecial: model.config.showSpecialSymbols))
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            .padding(.leading, 14)
+            .padding(.trailing, 12)
+            .frame(height: Metrics.rowHeight - 4)
+            .contentShape(shape)
+            .background {
+                if isSelected {
+                    GlassBackdrop(
+                        shape: shape,
+                        tint: Color.accentColor.opacity(0.24),
+                        fallbackFill: Color.accentColor.opacity(0.16),
+                        fallbackStroke: Color.accentColor.opacity(0.32)
+                    )
+                } else if isHovered {
+                    shape.fill(Color.primary.opacity(0.07))
+                }
             }
-
-            Spacer(minLength: 4)
-
-            if item.pinned {
-                Circle()
-                    .fill(Color.accentColor)
-                    .frame(width: 5, height: 5)
-                    .padding(.trailing, 4)
-                    .help(model.t("Pinned", "已固定"))
+            .overlay(alignment: .leading) {
+                if isSelected {
+                    Capsule()
+                        .fill(Color.accentColor)
+                        .frame(width: 3, height: 20)
+                        .padding(.leading, 4)
+                        .allowsHitTesting(false)
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .frame(height: 48)
-        .background {
-            if isSelected {
-                GlassBackdrop(
-                    shape: RoundedRectangle(cornerRadius: 15, style: .continuous),
-                    tint: Color.accentColor.opacity(0.30),
-                    interactive: true,
-                    fallbackFill: Color.accentColor.opacity(0.16),
-                    fallbackStroke: Color.accentColor.opacity(0.32),
-                    fallbackShadow: Color.accentColor.opacity(0.12)
-                )
-            } else if isHovered {
-                GlassBackdrop(
-                    shape: RoundedRectangle(cornerRadius: 15, style: .continuous),
-                    fallbackFill: Color.primary.opacity(0.06),
-                    fallbackStroke: Color.primary.opacity(0.08)
-                )
-            }
-        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(item.pinned ? "\(model.t("Pinned", "已固定")) · \(details)" : details))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .padding(.vertical, 2)
-        .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
         .onHover { isHovered = $0 }
         .animation(.easeOut(duration: 0.12), value: isSelected)
         .animation(.easeOut(duration: 0.12), value: isHovered)
@@ -260,9 +292,13 @@ struct LeadingIconTile: View {
     @EnvironmentObject var model: AppModel
     let item: EngineItem
 
+    private var size: CGFloat {
+        item.kind == "image" ? CGFloat(min(max(model.config.imageHeight, 24), 44)) : 36
+    }
+
     var body: some View {
         content
-            .frame(width: 36, height: 36)
+            .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -278,9 +314,8 @@ struct LeadingIconTile: View {
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fill)
-                    .frame(width: 36, height: 36)
+                    .frame(width: size, height: size)
                     .background(Color.primary.opacity(0.05))
-                    .task(id: item.id) { model.loadImageIfNeeded(item.id) }
             } else {
                 placeholder(icon: item.isScreenshot ? "camera.fill" : "photo.fill")
                     .task(id: item.id) { model.loadImageIfNeeded(item.id) }
@@ -306,7 +341,6 @@ struct LeadingIconTile: View {
                 .font(.system(size: 14, weight: .regular))
                 .foregroundStyle(.secondary)
         }
-        .frame(width: 36, height: 36)
     }
 }
 
@@ -383,6 +417,10 @@ struct EmptyStateView: View {
                 }
                 .buttonStyle(PressableButtonStyle())
                 .padding(.top, 2)
+            } else {
+                Button(model.t("Clear search", "清除搜索")) { model.setQuery("") }
+                    .buttonStyle(.link)
+                    .padding(.top, 2)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -488,7 +526,6 @@ struct FooterView: View {
             model.config.pasteAutomatically ? ("⏎", "Paste", "粘贴") : ("⏎", "Copy", "复制"),
             model.config.pasteAutomatically ? ("⌥⇧⏎", "Plain", "纯文本") : ("⌥⏎", "Paste", "粘贴"),
             ("⌥P", "Pin", "固定"),
-            ("⌃Space", "Preview", "预览"),
         ]
     }
 
@@ -516,6 +553,14 @@ struct FooterView: View {
                     Spacer(minLength: 6)
                 } else {
                     HintStrip(hints: hints)
+                    if model.selectedID != nil {
+                        Button(action: model.enterPreview) {
+                            HintStrip(hints: [("⌃Space", "Preview", "预览")])
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                        .help(model.t("Preview selected item", "预览所选条目"))
+                        .accessibilityLabel(model.t("Preview selected item", "预览所选条目"))
+                    }
                     Spacer(minLength: 6)
                 }
                 ScreenshotPill()

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the Rust engine and the SwiftUI frontend, then assemble dist/Pastey.app.
+# 构建 Rust 引擎和 SwiftUI 前端，组装 dist/Pastey.app。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -47,12 +47,14 @@ if [[ ! -f assets/AppIcon.icns ]]; then
 fi
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
-# Sign the embedded engine before sealing the outer bundle. With a Developer ID
-# identity, the result is ready for submission to the notarization service.
+# 先签名内嵌引擎，再签名应用包。Developer ID 签名启用公证所需的强化运行时。
 identity="${PASTEY_SIGN_IDENTITY:--}"
 sign_command=(codesign --force --sign "$identity")
 if [[ "$identity" != "-" ]]; then
   sign_command+=(--options runtime --timestamp)
+fi
+if [[ -n "${PASTEY_SIGN_KEYCHAIN:-}" ]]; then
+  sign_command+=(--keychain "$PASTEY_SIGN_KEYCHAIN")
 fi
 "${sign_command[@]}" "$APP/Contents/MacOS/pastey-engine"
 "${sign_command[@]}" "$APP"

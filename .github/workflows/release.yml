@@ -1,0 +1,166 @@
+name: macOS Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Validate release version and extract changelog
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          app_version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' scripts/Info.plist)"
+          engine_version="$(cargo metadata --locked --format-version 1 --no-deps --manifest-path engine/Cargo.toml |
+            jq -r '.packages[] | select(.name == "pastey-engine") | .version')"
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$version" != "$app_version" || "$version" != "$engine_version" ]]; then
+            echo '::error::The tag, app version, and Rust package version must match.'
+            exit 1
+          fi
+
+          mkdir -p dist/release
+          awk -v heading="## $version" '
+            $0 == heading { section = 1; next }
+            /^## / && section { exit }
+            section { print }
+          ' CHANGELOG.md > dist/release/notes.md
+          if ! grep -q '[^[:space:]]' dist/release/notes.md; then
+            echo "::error::Missing changelog entry for $RELEASE_TAG."
+            exit 1
+          fi
+
+      - name: Test and build Universal 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo test --locked --manifest-path engine/Cargo.toml
+          ARCHS='arm64 x86_64' make bundle
+
+      - name: Sign, notarize, and package
+        shell: bash
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in APPLE_CERTIFICATE_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_TEAM_ID APPLE_APP_SPECIFIC_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Missing required release secret: $name"
+              missing=1
+            fi
+          done
+          if [[ "$missing" == 1 ]]; then
+            exit 1
+          fi
+
+          signing_dir="$(mktemp -d "$RUNNER_TEMP/pastey-signing.XXXXXX")"
+          keychain="$signing_dir/release.keychain-db"
+          cleanup() {
+            security delete-keychain "$keychain" >/dev/null 2>&1 || true
+            rm -rf "$signing_dir"
+          }
+          trap cleanup EXIT
+
+          keychain_password="$(openssl rand -hex 24)"
+          printf '%s' "$APPLE_CERTIFICATE_BASE64" | base64 -D > "$signing_dir/developer-id.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 1800 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$signing_dir/developer-id.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
+          identity="$(security find-identity -v -p codesigning "$keychain" | awk '/"Developer ID Application: / { print $2; exit }')"
+          if [[ -z "$identity" ]]; then
+            echo '::error::A valid Developer ID Application certificate with its private key is required.'
+            exit 1
+          fi
+
+          SKIP_BUILD=1 PASTEY_SIGN_IDENTITY="$identity" PASTEY_SIGN_KEYCHAIN="$keychain" make bundle
+          app=dist/Pastey.app
+          xcrun lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Pastey"
+          xcrun lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/pastey-engine"
+
+          ditto -c -k --keepParent "$app" "$signing_dir/notarization.zip"
+          if ! xcrun notarytool submit "$signing_dir/notarization.zip" --wait --timeout 20m --output-format json \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+            > "$signing_dir/notarization.json" ||
+            ! jq -e '.status == "Accepted"' "$signing_dir/notarization.json" >/dev/null; then
+            jq '{id, status, message}' "$signing_dir/notarization.json" || true
+            echo '::error::Apple notarization did not return Accepted.'
+            exit 1
+          fi
+
+          xcrun stapler staple "$app"
+          xcrun stapler validate "$app"
+          codesign --verify --deep --strict "$app"
+          syspolicy_check distribution "$app"
+          ditto -c -k --keepParent "$app" dist/release/Pastey-macOS-universal.zip
+          cd dist/release
+          shasum -a 256 Pastey-macOS-universal.zip > Pastey-macOS-universal.zip.sha256
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: pastey-release
+          path: dist/release/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: ${{ github.ref_name }}
+
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: pastey-release
+
+      - name: Publish GitHub Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum -c Pastey-macOS-universal.zip.sha256
+          if draft="$(gh release view "$RELEASE_TAG" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
+            if [[ "$draft" == false ]]; then
+              echo "Release $RELEASE_TAG is already published."
+              exit 0
+            fi
+          else
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Pastey $RELEASE_TAG" --notes-file notes.md
+          fi
+
+          gh release upload "$RELEASE_TAG" --clobber Pastey-macOS-universal.zip Pastey-macOS-universal.zip.sha256
+          latest="$(gh release view --json tagName --jq '.tagName' 2>/dev/null || true)"
+          make_latest=true
+          if [[ "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ &&
+                "$(printf '%s\n' "$latest" "$RELEASE_TAG" | sort -V | tail -n 1)" == "$latest" ]]; then
+            make_latest=false
+          fi
+          gh release edit "$RELEASE_TAG" --draft=false --latest="$make_latest" --notes-file notes.md

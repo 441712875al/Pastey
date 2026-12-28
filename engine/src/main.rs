@@ -208,7 +208,7 @@ impl Engine {
         let now = now_ms();
         let examples: [(&str, Option<&str>, Option<&str>); 6] = [
             (
-                "https://github.com/p0deje/Maccy",
+                "https://github.com/441712875al/Pastey",
                 Some("Safari"),
                 Some("com.apple.Safari"),
             ),
