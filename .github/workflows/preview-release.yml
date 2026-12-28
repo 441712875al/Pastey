@@ -3,7 +3,7 @@ name: macOS Preview Release
 on:
   push:
     tags:
-      - v0.3.4-preview.1
+      - v0.3.4-preview.2
 
 permissions:
   contents: write
@@ -28,7 +28,11 @@ jobs:
           ARCHS='arm64 x86_64' PASTEY_SIGN_IDENTITY=- make bundle
           codesign --verify --deep --strict dist/Pastey.app
           for executable in Pastey pastey-engine; do
-            xcrun lipo -verify_arch arm64 x86_64 "dist/Pastey.app/Contents/MacOS/$executable"
+            architectures="$(xcrun lipo -archs "dist/Pastey.app/Contents/MacOS/$executable")"
+            if [[ " $architectures " != *" arm64 "* || " $architectures " != *" x86_64 "* ]]; then
+              echo "::error::$executable must contain both arm64 and x86_64 slices."
+              exit 1
+            fi
             codesign -dv "dist/Pastey.app/Contents/MacOS/$executable" 2>&1 | grep -Fx 'Signature=adhoc'
           done
 
@@ -40,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' dist/Pastey.app/Contents/Info.plist)"
-          if [[ "$RELEASE_TAG" != "v$version-preview.1" ]]; then
+          if [[ "$RELEASE_TAG" != "v$version-preview.2" ]]; then
             echo '::error::The preview tag does not match the app version.'
             exit 1
           fi
