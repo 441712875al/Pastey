@@ -1,0 +1,71 @@
+name: macOS Preview Release
+
+on:
+  push:
+    tags:
+      - v0.3.4-preview.1
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Build and verify the ad-hoc signed Universal 2 app
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          ARCHS='arm64 x86_64' PASTEY_SIGN_IDENTITY=- make bundle
+          codesign --verify --deep --strict dist/Pastey.app
+          for executable in Pastey pastey-engine; do
+            xcrun lipo -verify_arch arm64 x86_64 "dist/Pastey.app/Contents/MacOS/$executable"
+            codesign -dv "dist/Pastey.app/Contents/MacOS/$executable" 2>&1 | grep -Fx 'Signature=adhoc'
+          done
+
+      - name: Package and publish the preview
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' dist/Pastey.app/Contents/Info.plist)"
+          if [[ "$RELEASE_TAG" != "v$version-preview.1" ]]; then
+            echo '::error::The preview tag does not match the app version.'
+            exit 1
+          fi
+
+          zip="Pastey-$RELEASE_TAG-macOS-universal.zip"
+          mkdir -p dist/preview
+          ditto -c -k --keepParent dist/Pastey.app "dist/preview/$zip"
+          cd dist/preview
+          shasum -a 256 "$zip" > "$zip.sha256"
+          cat > notes.md <<'NOTES'
+          此预览版提供适用于 Apple Silicon 和 Intel Mac 的安装包，支持 macOS 14 及以上版本。
+
+          安装包使用临时代码签名（ad-hoc），尚未通过 Apple 公证。下载后，macOS 的 Gatekeeper 可能拦截应用。
+
+          ## 更新内容
+          NOTES
+          awk -v heading="## $version" '
+            $0 == heading { section = 1; next }
+            /^## / && section { exit }
+            section { print }
+          ' ../../CHANGELOG.md >> notes.md
+
+          if gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists."
+          else
+            gh release create "$RELEASE_TAG" "$zip" "$zip.sha256" --verify-tag --prerelease --latest=false \
+              --title "Pastey $RELEASE_TAG" --notes-file notes.md
+          fi
