@@ -66,30 +66,58 @@ struct PasteyLogo: View {
 }
 
 struct WindowSurface: View {
-    enum Role { case popup, settings, editor }
+    enum Role {
+        case popup, settings, editor
+
+        var cornerRadius: CGFloat {
+            switch self {
+            case .popup: return Metrics.panelRadius
+            case .settings: return 0
+            case .editor: return 14
+            }
+        }
+    }
 
     let material: WindowMaterial
     let role: Role
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    var body: some View {
+    @ViewBuilder var body: some View {
         let translucent = material == .glass && !reduceTransparency
-        let dark = scheme == .dark
-        ZStack {
-            if translucent {
-                VisualEffectView(material: role == .settings ? .underWindowBackground : .popover)
+        if translucent {
+            if #available(macOS 26.0, *) {
+                GlassEffectBacking(cornerRadius: role.cornerRadius, clear: false)
+                    .overlay {
+                        ZStack {
+                            if scheme == .dark {
+                                Color.black.opacity(0.24)
+                            }
+                            LinearGradient(
+                                colors: [.white.opacity(scheme == .dark ? 0.07 : 0.34), .clear, Brand.indigo.opacity(scheme == .dark ? 0.05 : 0.025)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        }
+                        .allowsHitTesting(false)
+                    }
+            } else {
+                ZStack {
+                    VisualEffectView(material: role == .settings ? .underWindowBackground : .popover)
+                    Color(nsColor: .windowBackgroundColor)
+                        .opacity(0.32)
+                    LinearGradient(
+                        colors: [.white.opacity(0.40), .clear, Brand.indigo.opacity(0.045)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                }
+                .allowsHitTesting(false)
             }
+        } else {
             Color(nsColor: .windowBackgroundColor)
-                .opacity(translucent ? (role == .settings ? 0.68 : 0.32) : 1)
-            if translucent {
-                LinearGradient(
-                    colors: [.white.opacity(dark ? 0.10 : 0.40), .clear, Brand.indigo.opacity(dark ? 0.10 : 0.045)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                )
-            }
+                .allowsHitTesting(false)
         }
-        .allowsHitTesting(false)
     }
 }
 
