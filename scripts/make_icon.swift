@@ -58,31 +58,31 @@ func render(_ px: Int) throws -> Data {
     ctx.setShadow(
         offset: CGSize(width: 0, height: -18),
         blur: 32,
-        color: CGColor(srgbRed: 0.05, green: 0.08, blue: 0.14, alpha: 0.28)
+        color: CGColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.42)
     )
     ctx.addPath(squircle)
-    ctx.setFillColor(CGColor(srgbRed: 0.96, green: 0.97, blue: 0.98, alpha: 1))
+    ctx.setFillColor(CGColor(srgbRed: 0.07, green: 0.09, blue: 0.13, alpha: 1))
     ctx.fillPath()
     ctx.restoreGState()
 
-    // 2. 在连续圆角蒙版内绘制高清源图（轻微放大裁去极边缘留白，使主体比例饱满居中）。
+    // 2. 在连续圆角蒙版内绘制高清源图。
     ctx.saveGState()
     ctx.addPath(squircle)
     ctx.clip()
-    let zoomInset: CGFloat = -28
+    let zoomInset: CGFloat = -24
     ctx.draw(sourceCG, in: tileRect.insetBy(dx: zoomInset, dy: zoomInset))
     ctx.restoreGState()
 
-    // 3. 克制的 1.5px 内外微边，确保浅色图标在纯白桌面或浅色窗口下轮廓依然清晰。
+    // 3. 克制的深色玻璃微边，确保在深色与浅色 Dock / 桌面下均有立体边缘。
     ctx.saveGState()
     let innerBorder = macOSSquirclePath(in: tileRect.insetBy(dx: 1.5, dy: 1.5), radius: 184)
     ctx.addPath(innerBorder)
-    ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.65))
-    ctx.setLineWidth(3)
+    ctx.setStrokeColor(CGColor(srgbRed: 0.85, green: 0.92, blue: 1.0, alpha: 0.20))
+    ctx.setLineWidth(2.5)
     ctx.strokePath()
 
     ctx.addPath(squircle)
-    ctx.setStrokeColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.11))
+    ctx.setStrokeColor(CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.35))
     ctx.setLineWidth(2)
     ctx.strokePath()
     ctx.restoreGState()
