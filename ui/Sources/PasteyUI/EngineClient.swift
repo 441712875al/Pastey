@@ -1,11 +1,31 @@
 import AppKit
 
-/// Launches the Rust `pastey-engine` helper and speaks newline-delimited JSON
-/// with it over stdin/stdout.
+/// 启动并管理后台 Rust `pastey-engine` 进程，基于换行分隔 JSON 异步双向通信。
+/// JSON 解码在后台读取队列单遍完成，避免阻塞主线程与双重解析开销。
 final class EngineClient {
+    private struct WireEnvelope: Decodable {
+        var event: String?
+        var ok: Bool?
+        var error: String?
+        var state: EngineState?
+        var query: String?
+        var visible: [Int]?
+        var changed: Bool?
+        var screenshotSaved: Bool?
+        var png: String?
+        var id: Int?
+        var thumb: Bool?
+    }
+
+    private struct UpdateConfigPayload: Encodable {
+        let cmd = "update_config"
+        let config: Config
+    }
+
     private var process: Process?
     private let outputPipe = Pipe()
     private let inputPipe = Pipe()
+    private let decodeQueue = DispatchQueue(label: "dev.pastey.engine.decode", qos: .userInteractive)
     private var buffer = Data()
     private var pending: [(EngineResponse) -> Void] = []
 
@@ -49,7 +69,9 @@ final class EngineClient {
         outputPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
             if data.isEmpty { return }
-            self?.ingest(data)
+            self?.decodeQueue.async {
+                self?.ingest(data)
+            }
         }
         p.terminationHandler = { [weak self] _ in
             DispatchQueue.main.async {
@@ -57,7 +79,7 @@ final class EngineClient {
                 self.running = false
                 let completions = self.pending
                 self.pending.removeAll()
-                let failure = EngineResponse(ok: false, error: "Engine stopped", state: nil, png: nil, id: nil)
+                let failure = EngineResponse(ok: false, error: "Engine stopped")
                 completions.forEach { $0(failure) }
                 self.onExit?()
             }
@@ -79,83 +101,97 @@ final class EngineClient {
         if let helper = Bundle.main.url(forAuxiliaryExecutable: "pastey-engine") {
             return helper
         }
-        // Development fallback when running the raw executable outside a bundle.
         return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("engine/target/debug/pastey-engine")
     }
 
-    /// Called on the readability queue; splits stdout into complete lines.
+    /// 在后台解码队列切分换行并单遍解码消息，再派发至主线程更新状态。
     private func ingest(_ data: Data) {
         buffer.append(data)
-        var lines: [Data] = []
+        var envelopes: [WireEnvelope] = []
         while let newline = buffer.firstIndex(of: 0x0A) {
             let line = buffer.subdata(in: buffer.startIndex..<newline)
             buffer.removeSubrange(buffer.startIndex...newline)
-            if !line.isEmpty { lines.append(line) }
+            if !line.isEmpty, let env = try? decoder.decode(WireEnvelope.self, from: line) {
+                envelopes.append(env)
+            }
         }
-        guard !lines.isEmpty else { return }
+        guard !envelopes.isEmpty else { return }
         DispatchQueue.main.async { [weak self] in
-            lines.forEach { self?.handleLine($0) }
+            guard let self else { return }
+            for env in envelopes {
+                self.deliver(env)
+            }
         }
     }
 
-    private func handleLine(_ data: Data) {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+    private func deliver(_ env: WireEnvelope) {
+        if let eventName = env.event {
+            onEvent?(EngineEvent(event: eventName, state: env.state))
             return
         }
-        if object["event"] != nil {
-            if let event = try? decoder.decode(EngineEvent.self, from: data) {
-                onEvent?(event)
-            }
-            return
-        }
-        if let response = try? decoder.decode(EngineResponse.self, from: data) {
-            if !pending.isEmpty {
-                let completion = pending.removeFirst()
-                completion(response)
-            }
+        guard let ok = env.ok else { return }
+        let response = EngineResponse(
+            ok: ok,
+            error: env.error,
+            state: env.state,
+            query: env.query,
+            visible: env.visible,
+            changed: env.changed,
+            screenshotSaved: env.screenshotSaved,
+            png: env.png,
+            id: env.id,
+            thumb: env.thumb
+        )
+        if !pending.isEmpty {
+            let completion = pending.removeFirst()
+            completion(response)
         }
     }
 
     func send(_ cmd: String, _ args: [String: Any] = [:], completion: ((EngineResponse) -> Void)? = nil) {
         guard process != nil, running else {
-            completion?(EngineResponse(ok: false, error: "engine not running", state: nil, png: nil, id: nil))
+            completion?(EngineResponse(ok: false, error: "Engine not running"))
             return
         }
-        var payload = args
-        payload["cmd"] = cmd
-        if let cfg = args["config"] as? Config {
+        let encodedData: Data
+        if cmd == "update_config", let cfg = args["config"] as? Config {
             do {
-                let data = try encoder.encode(cfg)
-                payload["config"] = try JSONSerialization.jsonObject(with: data)
+                encodedData = try encoder.encode(UpdateConfigPayload(config: cfg))
             } catch {
-                completion?(EngineResponse(ok: false, error: "config encode failed: \(error)", state: nil, png: nil, id: nil))
+                completion?(EngineResponse(ok: false, error: "Config encode failed: \(error)"))
                 return
             }
+        } else {
+            var payload = args
+            payload["cmd"] = cmd
+            guard let data = try? JSONSerialization.data(withJSONObject: payload) else {
+                completion?(EngineResponse(ok: false, error: "Invalid engine request"))
+                return
+            }
+            encodedData = data
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: payload) else {
-            completion?(EngineResponse(ok: false, error: "Invalid engine request", state: nil, png: nil, id: nil))
-            return
-        }
-        var line = data
+
+        var line = encodedData
         line.append(0x0A)
         pending.append(completion ?? { _ in })
         do {
             try inputPipe.fileHandleForWriting.write(contentsOf: line)
         } catch {
             pending.removeLast()
-            completion?(EngineResponse(ok: false, error: "Engine write failed", state: nil, png: nil, id: nil))
+            completion?(EngineResponse(ok: false, error: "Engine write failed"))
             NSLog("Pastey: engine write failed: %@", String(describing: error))
         }
     }
 
-    /// Best-effort synchronous-ish shutdown used while the app is terminating.
+    /// 应用退出时向引擎发送优雅关闭指令。
     func shutdown() {
         guard let p = process, running else { return }
+        outputPipe.fileHandleForReading.readabilityHandler = nil
         let line = Data("{\"cmd\":\"shutdown\"}\n".utf8)
         try? inputPipe.fileHandleForWriting.write(contentsOf: line)
         try? inputPipe.fileHandleForWriting.close()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.8) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) {
             if p.isRunning { p.terminate() }
         }
     }

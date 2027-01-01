@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Configuration (mirrors engine/src/config.rs)
+// MARK: - 配置模型（与 engine/src/config.rs 一一对应）
 
 enum SortBy: String, Codable, CaseIterable {
     case lastCopied = "last_copied"
@@ -69,14 +69,14 @@ struct Config: Codable, Equatable {
 
     var showFooter: Bool = true
     var searchVisibility: SearchVisibility = .always
-    var showTitleBeforeSearchField: Bool = true
+    var showTitleBeforeSearchField: Bool = false
     var showApplicationIcons: Bool = true
     var showSpecialSymbols: Bool = false
     var showHexColorSwatch: Bool = true
     var showRecentCopyInMenuBar: Bool = false
     var pinTo: PinTo = .top
     var popupAt: PopupAt = .cursor
-    var imageHeight: Double = 40
+    var imageHeight: Double = 36
     var playSound: Bool = false
     var language: Language = .auto
 
@@ -101,7 +101,7 @@ struct Config: Codable, Equatable {
     var launchAtLogin: Bool = false
 }
 
-// MARK: - Engine protocol payloads
+// MARK: - 引擎通信协议负载
 
 struct EngineItem: Codable, Identifiable, Equatable {
     var id: Int
@@ -147,8 +147,13 @@ struct EngineResponse: Codable {
     var ok: Bool
     var error: String?
     var state: EngineState?
+    var query: String?
+    var visible: [Int]?
+    var changed: Bool?
+    var screenshotSaved: Bool?
     var png: String?
     var id: Int?
+    var thumb: Bool?
 }
 
 struct EngineEvent: Codable {
@@ -156,7 +161,7 @@ struct EngineEvent: Codable {
     var state: EngineState?
 }
 
-// MARK: - View helpers
+// MARK: - 视图状态辅助类型
 
 enum ViewMode: Equatable {
     case history
@@ -172,11 +177,4 @@ struct Notice: Equatable {
     var text: String
     var kind: NoticeKind
     var expires: Date
-}
-
-struct SettingsTab: Identifiable, Hashable {
-    let id: String
-    let titleEn: String
-    let titleZh: String
-    let icon: String
 }

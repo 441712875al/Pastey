@@ -182,11 +182,10 @@ final class ScreenshotEditorManager: NSObject {
         model.screenshotEditorClosed(notice: nil, kind: .success)
     }
 
-    // MARK: Keyboard shortcuts
+    // MARK: - 编辑器核心快捷键（精简保留高频操作）
 
     private func handleKey(_ event: NSEvent, model m: EditorModel) -> Bool {
-        // While typing a text annotation the field editor owns the keyboard
-        // (Return commits, Esc cancels the text edit).
+        // 正在输入标注文字时由文本框接管回车确认与 Esc 取消。
         if m.isEditingText { return false }
         let code = event.keyCode
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
@@ -194,7 +193,7 @@ final class ScreenshotEditorManager: NSObject {
         let ctrl = flags.contains(.control)
         let opt = flags.contains(.option)
 
-        if code == 53 || (cmd && code == 13) {
+        if code == 53 {
             cancel()
             return true
         }
@@ -208,10 +207,6 @@ final class ScreenshotEditorManager: NSObject {
         }
         if cmd && code == 1 {
             save()
-            return true
-        }
-        if cmd && code == 2 {
-            pin()
             return true
         }
         if !cmd && !ctrl && !opt {

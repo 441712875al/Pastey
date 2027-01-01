@@ -57,7 +57,7 @@ func humanSize(_ bytes: Int) -> String {
     return unit == 0 ? "\(bytes) B" : String(format: "%.1f %@", value, units[unit])
 }
 
-/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` (leading `#` optional).
+/// 解析 `#rgb`、`#rgba`、`#rrggbb` 或 `#rrggbbaa` 十六进制颜色值。
 func parseHexColor(_ input: String) -> NSColor? {
     let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
     let hex = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
@@ -89,11 +89,12 @@ func parseHexColor(_ input: String) -> NSColor? {
     return NSColor(srgbRed: r, green: g, blue: b, alpha: max(a, 0.15))
 }
 
-/// Collapse text to one line, optionally making whitespace symbols visible.
+/// 将多行文本折叠为单行预览（支持开启特殊空白字符符号标记），最多处理前 400 个字符以避免长文本渲染卡顿。
 func oneLine(_ input: String, special: Bool) -> String {
+    let slice = input.count > 400 ? String(input.prefix(400)) : input
     var out = ""
-    out.reserveCapacity(min(input.count, 512))
-    let chars = Array(input)
+    out.reserveCapacity(min(slice.count, 256))
+    let chars = Array(slice)
     var i = 0
     var prevSpace = false
     while i < chars.count {
@@ -182,7 +183,7 @@ func secondaryLine(_ item: EngineItem, lang: UiLang, showSpecial: Bool) -> Strin
             parts.append(humanSize(item.sizeBytes))
         }
     }
-    return parts.joined(separator: "  ·  ")
+    return parts.joined(separator: " · ")
 }
 
 func isURLText(_ item: EngineItem) -> Bool {
@@ -191,29 +192,54 @@ func isURLText(_ item: EngineItem) -> Bool {
 }
 
 func looksLikeCode(_ text: String) -> Bool {
-    let markers = ["{", "}", ";", "SELECT ", "func ", "def ", "fn ", "const ", "=>", " == "]
-    return markers.contains(where: { text.contains($0) })
+    let sample = text.count > 300 ? String(text.prefix(300)) : text
+    let markers = ["{", "}", ";", "SELECT ", "func ", "def ", "fn ", "const ", "let ", "import ", "=>", " == "]
+    return markers.contains(where: { sample.contains($0) })
 }
 
-// MARK: - UI palette
+func textSemanticSymbol(_ item: EngineItem) -> String {
+    if isURLText(item) { return "link" }
+    if let text = item.text, looksLikeCode(text) { return "chevron.left.forwardslash.chevron.right" }
+    if item.hasRich { return "doc.richtext" }
+    return "doc.plaintext"
+}
 
-enum Brand {
-    static let blue = Color(red: 0.16, green: 0.48, blue: 0.96)
-    static let indigo = Color(red: 0.36, green: 0.30, blue: 0.88)
-    static let teal = Color(red: 0.12, green: 0.66, blue: 0.72)
-    static let gradient = LinearGradient(
-        colors: [blue, indigo],
-        startPoint: .topLeading,
-        endPoint: .bottomTrailing
-    )
+// MARK: - 应用与文件图标内存缓存（避免滚动时反复查询 LaunchServices 与磁盘）
+
+private enum IconCache {
+    static let apps: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 128
+        return c
+    }()
+    static var missingBundles = Set<String>()
+    static let files: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 128
+        return c
+    }()
 }
 
 func appIcon(forBundle bundleId: String?) -> NSImage? {
     guard let bundleId, !bundleId.isEmpty else { return nil }
-    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else { return nil }
-    return NSWorkspace.shared.icon(forFile: url.path)
+    if IconCache.missingBundles.contains(bundleId) { return nil }
+    let key = bundleId as NSString
+    if let cached = IconCache.apps.object(forKey: key) { return cached }
+    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else {
+        IconCache.missingBundles.insert(bundleId)
+        return nil
+    }
+    let icon = NSWorkspace.shared.icon(forFile: url.path)
+    icon.size = NSSize(width: 32, height: 32)
+    IconCache.apps.setObject(icon, forKey: key)
+    return icon
 }
 
 func fileIcon(for path: String) -> NSImage {
-    NSWorkspace.shared.icon(forFile: path)
+    let key = path as NSString
+    if let cached = IconCache.files.object(forKey: key) { return cached }
+    let icon = NSWorkspace.shared.icon(forFile: path)
+    icon.size = NSSize(width: 36, height: 36)
+    IconCache.files.setObject(icon, forKey: key)
+    return icon
 }

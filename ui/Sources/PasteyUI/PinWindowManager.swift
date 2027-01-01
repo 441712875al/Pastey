@@ -1,9 +1,7 @@
 import AppKit
 import UniformTypeIdentifiers
 
-/// Keeps screenshots pinned on top of every window (WeChat-style "贴图").
-/// Pinned panels are borderless, non-activating, stay across Spaces and sit at
-/// the status-bar window level so they remain above normal/floating windows.
+/// 管理置顶桌面贴图悬浮窗：无边框、不抢夺焦点、跨桌面空间保持在状态栏层级上方。
 final class PinWindowManager: NSObject, NSWindowDelegate {
     static let shared = PinWindowManager()
 
@@ -130,11 +128,15 @@ final class PinnedImageView: NSView {
     }
 
     private func closeRect() -> NSRect {
-        NSRect(x: bounds.maxX - 27, y: 7, width: 20, height: 20)
+        NSRect(x: bounds.maxX - 26, y: 6, width: 20, height: 20)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        let clipPath = NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6)
+        clipPath.addClip()
+
         context.interpolationQuality = .high
         let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
         image.draw(
@@ -145,30 +147,37 @@ final class PinnedImageView: NSView {
             respectFlipped: true,
             hints: [.interpolation: NSImageInterpolation.high.rawValue]
         )
-        // Hairline border so light screenshots stay visible on light desktops.
-        let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
-        border.lineWidth = 1
-        NSColor.white.withAlphaComponent(0.30).setStroke()
-        border.stroke()
+
+        // 双层细描边确保在浅色与深色背景上均轮廓清晰。
+        let outerBorder = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.25, dy: 0.25), xRadius: 6, yRadius: 6)
+        outerBorder.lineWidth = 0.5
+        NSColor.black.withAlphaComponent(0.22).setStroke()
+        outerBorder.stroke()
+
+        let innerBorder = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), xRadius: 5.5, yRadius: 5.5)
+        innerBorder.lineWidth = 0.5
+        NSColor.white.withAlphaComponent(0.32).setStroke()
+        innerBorder.stroke()
+        context.restoreGState()
 
         if hoverClose {
             let circleRect = closeRect()
             let circle = NSBezierPath(ovalIn: circleRect)
-            NSColor.black.withAlphaComponent(0.68).setFill()
+            NSColor.black.withAlphaComponent(0.62).setFill()
             circle.fill()
-            NSColor.white.withAlphaComponent(0.85).setStroke()
-            circle.lineWidth = 1
+            NSColor.white.withAlphaComponent(0.35).setStroke()
+            circle.lineWidth = 0.8
             circle.stroke()
 
-            let inset = circleRect.insetBy(dx: 6, dy: 6)
+            let inset = circleRect.insetBy(dx: 6.2, dy: 6.2)
             let cross = NSBezierPath()
             cross.move(to: CGPoint(x: inset.minX, y: inset.minY))
             cross.line(to: CGPoint(x: inset.maxX, y: inset.maxY))
             cross.move(to: CGPoint(x: inset.maxX, y: inset.minY))
             cross.line(to: CGPoint(x: inset.minX, y: inset.maxY))
-            cross.lineWidth = 1.6
+            cross.lineWidth = 1.5
             cross.lineCapStyle = .round
-            NSColor.white.setStroke()
+            NSColor.white.withAlphaComponent(0.92).setStroke()
             cross.stroke()
         }
     }
@@ -189,7 +198,22 @@ final class PinnedImageView: NSView {
             window?.close()
             return
         }
+        if event.clickCount == 2 {
+            // 双击重置为 100% 初始缩放尺寸。
+            resetZoom()
+            return
+        }
         window?.performDrag(with: event)
+    }
+
+    private func resetZoom() {
+        guard abs(zoom - 1.0) > 0.002, let window else { return }
+        zoom = 1.0
+        let oldFrame = window.frame
+        let center = CGPoint(x: oldFrame.midX, y: oldFrame.midY)
+        let origin = CGPoint(x: center.x - baseSize.width / 2, y: center.y - baseSize.height / 2)
+        window.setFrame(NSRect(origin: origin, size: baseSize), display: true)
+        needsDisplay = true
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -204,7 +228,6 @@ final class PinnedImageView: NSView {
         let size = CGSize(width: max(24, baseSize.width * zoom), height: max(24, baseSize.height * zoom))
         var origin = CGPoint(x: center.x - size.width / 2, y: center.y - size.height / 2)
         let vf = (window.screen ?? NSScreen.main)?.visibleFrame ?? oldFrame
-        // Keep at least 40 pt of the pinned image reachable on screen.
         origin.x = min(max(origin.x, vf.minX - size.width + 40), vf.maxX - 40)
         origin.y = min(max(origin.y, vf.minY - size.height + 40), vf.maxY - 40)
         window.setFrame(NSRect(origin: origin, size: size), display: true)
@@ -213,17 +236,33 @@ final class PinnedImageView: NSView {
 
     override func rightMouseDown(with event: NSEvent) {
         let menu = NSMenu()
-        let copy = NSMenuItem(title: tr(lang, "Copy image", "复制图片"), action: #selector(copyImage), keyEquivalent: "")
+        let copy = NSMenuItem(title: tr(lang, "Copy Image", "复制图片"), action: #selector(copyImage), keyEquivalent: "")
+        copy.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
         copy.target = self
         menu.addItem(copy)
+
         let save = NSMenuItem(title: tr(lang, "Save as PNG…", "保存为 PNG…"), action: #selector(saveImage), keyEquivalent: "")
+        save.image = NSImage(systemSymbolName: "square.and.arrow.down", accessibilityDescription: nil)
         save.target = self
         menu.addItem(save)
+
+        if abs(zoom - 1.0) > 0.01 {
+            let actual = NSMenuItem(title: tr(lang, "Reset Zoom (100%)", "重置缩放 (100%)"), action: #selector(resetZoomMenu), keyEquivalent: "")
+            actual.image = NSImage(systemSymbolName: "1.magnifyingglass", accessibilityDescription: nil)
+            actual.target = self
+            menu.addItem(actual)
+        }
+
         menu.addItem(.separator())
-        let close = NSMenuItem(title: tr(lang, "Unpin", "取消固定"), action: #selector(closePinned), keyEquivalent: "")
+        let close = NSMenuItem(title: tr(lang, "Close Pin", "关闭贴图"), action: #selector(closePinned), keyEquivalent: "")
+        close.image = NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: nil)
         close.target = self
         menu.addItem(close)
         NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+
+    @objc private func resetZoomMenu() {
+        resetZoom()
     }
 
     @objc private func copyImage() {

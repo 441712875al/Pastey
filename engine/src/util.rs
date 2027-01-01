@@ -1,7 +1,6 @@
-//! Small pure helpers shared by the UI and the store.
+//! 存储与检索共用的纯函数工具集。
 
-/// Replace control whitespace with visible symbols when requested, otherwise
-/// collapse everything to a single line. Mirrors Maccy's "Show special symbols".
+/// 将多行文本折叠为单行；开启 `special` 时将换行、制表符和首尾空格替换为可见符号。
 pub fn one_line(input: &str, special: bool) -> String {
     let mut out = String::with_capacity(input.len().min(512));
     let mut chars = input.chars().peekable();

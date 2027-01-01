@@ -1,9 +1,6 @@
-//! Persistent user preferences.
+//! 用户持久化配置管理。
 //!
-//! Maccy stores its settings in `UserDefaults` under `org.p0deje.Maccy`
-//! (see `docs/REVERSE_ENGINEERING.md`). Pastey keeps the same concepts in a
-//! readable JSON file under Application Support so they can be edited by hand
-//! as well as from the in-app Settings panel.
+//! 配置保存在 Application Support 目录下的可读 JSON 文件中，支持通过偏好设置界面或手动编辑。
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -168,7 +165,7 @@ impl Default for Config {
             menu_icon: MenuIcon::Pastey,
             show_footer: true,
             search_visibility: SearchVisibility::Always,
-            show_title_before_search_field: true,
+            show_title_before_search_field: false,
             show_application_icons: true,
             show_special_symbols: false,
             show_hex_color_swatch: true,

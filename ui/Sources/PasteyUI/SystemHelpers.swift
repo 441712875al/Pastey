@@ -4,7 +4,7 @@ import CoreGraphics
 import ServiceManagement
 import SwiftUI
 
-/// NSVisualEffectView wrapper used for the frosted-glass popup surfaces.
+/// 原生 AppKit `NSVisualEffectView` 封装，提供纯正 macOS 毛玻璃背景材质。
 struct VisualEffectView: NSViewRepresentable {
     var material: NSVisualEffectView.Material = .popover
     var blending: NSVisualEffectView.BlendingMode = .behindWindow
@@ -15,7 +15,7 @@ struct VisualEffectView: NSViewRepresentable {
         view.material = material
         view.blendingMode = blending
         view.state = state
-        view.isEmphasized = false
+        view.isEmphasized = true
         return view
     }
 
@@ -65,58 +65,38 @@ struct PasteyLogo: View {
     }
 }
 
+/// 统一窗口背景材质：遵循 macOS 系统毛玻璃或纯色窗口背景，无自绘渐变干扰。
 struct WindowSurface: View {
     enum Role {
         case popup, settings, editor
-
-        var cornerRadius: CGFloat {
-            switch self {
-            case .popup: return Metrics.panelRadius
-            case .settings: return 0
-            case .editor: return 14
-            }
-        }
     }
 
     let material: WindowMaterial
     let role: Role
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @ViewBuilder var body: some View {
         let translucent = material == .glass && !reduceTransparency
-        if translucent {
-            if #available(macOS 26.0, *) {
-                GlassEffectBacking(cornerRadius: role.cornerRadius, clear: false)
-                    .overlay {
-                        ZStack {
-                            if scheme == .dark {
-                                Color.black.opacity(0.24)
-                            }
-                            LinearGradient(
-                                colors: [.white.opacity(scheme == .dark ? 0.07 : 0.34), .clear, Brand.indigo.opacity(scheme == .dark ? 0.05 : 0.025)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        }
-                        .allowsHitTesting(false)
-                    }
-            } else {
-                ZStack {
-                    VisualEffectView(material: role == .settings ? .underWindowBackground : .popover)
-                    Color(nsColor: .windowBackgroundColor)
-                        .opacity(0.32)
-                    LinearGradient(
-                        colors: [.white.opacity(0.40), .clear, Brand.indigo.opacity(0.045)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                }
-                .allowsHitTesting(false)
-            }
-        } else {
+        switch role {
+        case .settings:
             Color(nsColor: .windowBackgroundColor)
                 .allowsHitTesting(false)
+        case .editor:
+            if translucent {
+                VisualEffectView(material: .hudWindow, blending: .behindWindow, state: .active)
+                    .allowsHitTesting(false)
+            } else {
+                Color(nsColor: .windowBackgroundColor)
+                    .allowsHitTesting(false)
+            }
+        case .popup:
+            if translucent {
+                VisualEffectView(material: .menu, blending: .behindWindow, state: .active)
+                    .allowsHitTesting(false)
+            } else {
+                Color(nsColor: .windowBackgroundColor)
+                    .allowsHitTesting(false)
+            }
         }
     }
 }
@@ -132,6 +112,12 @@ enum Permissions {
 
     static func openScreenRecordingSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    static func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
     }
@@ -152,9 +138,6 @@ enum CaptureMode: String, Codable, CaseIterable {
     var arguments: [String] {
         switch self {
         case .region:
-            // Interactive selection (space toggles window mode) written to a
-            // temporary PNG (no -c: the raw image never touches the clipboard;
-            // the editor copies the finished image instead).
             return ["-i", "-x", "-t", "png"]
         case .window:
             return ["-i", "-W", "-x", "-t", "png"]
@@ -171,8 +154,7 @@ enum ScreenshotLauncher {
         return dir.appendingPathComponent("capture-\(UUID().uuidString).png")
     }
 
-    /// Spawns `/usr/sbin/screencapture` writing to a temporary PNG so the
-    /// screenshot can be annotated before it reaches the clipboard/history.
+    /// 调用系统 `screencapture` 写入临时 PNG 文件，供编辑器标注或直接入库。
     static func launch(_ mode: CaptureMode, to url: URL, onExit: @escaping (Process) -> Void) -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -192,16 +174,38 @@ enum ScreenshotLauncher {
 }
 
 enum PasteHelper {
-    /// Synthesises ⌘V on the HID event stream (requires Accessibility permission).
+    private static let eventQueue = DispatchQueue(label: "dev.pastey.paste", qos: .userInteractive)
+
+    /// 探测前序目标应用完成焦点恢复后立即投递 `⌘V`，消除固定长等待与主线程休眠阻塞。
+    static func pasteWhenReady(targetPID: pid_t?, attempt: Int = 0) {
+        let ready: Bool
+        if let targetPID {
+            ready = NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID
+        } else {
+            ready = attempt >= 2
+        }
+        if ready || attempt >= 8 {
+            sendCmdV()
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.012) {
+            pasteWhenReady(targetPID: targetPID, attempt: attempt + 1)
+        }
+    }
+
+    /// 在后台高优先级队列合成 `⌘V` 键盘事件（需要辅助功能权限）。
     static func sendCmdV() {
-        guard let source = CGEventSource(stateID: .hidSystemState) else { return }
-        let down = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true)
-        let up = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false)
-        down?.flags = .maskCommand
-        up?.flags = .maskCommand
-        down?.post(tap: .cghidEventTap)
-        usleep(18_000)
-        up?.post(tap: .cghidEventTap)
+        eventQueue.async {
+            guard let source = CGEventSource(stateID: .hidSystemState) else { return }
+            let down = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true)
+            let up = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false)
+            down?.flags = .maskCommand
+            up?.flags = .maskCommand
+            down?.post(tap: .cghidEventTap)
+            eventQueue.asyncAfter(deadline: .now() + 0.008) {
+                up?.post(tap: .cghidEventTap)
+            }
+        }
     }
 }
 
@@ -242,7 +246,7 @@ enum Haptics {
 }
 
 enum DebugDump {
-    /// Off-screen bitmap snapshot of an NSView (used by PASTEY_DUMP_UI dev hook).
+    /// 将 NSView 离屏渲染为 PNG 快照（用于 `PASTEY_DUMP_UI` 视觉回归检查）。
     static func dump(view: NSView, to path: String) {
         view.layoutSubtreeIfNeeded()
         let bounds = view.bounds

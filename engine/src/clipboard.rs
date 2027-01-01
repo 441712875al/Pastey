@@ -1,28 +1,76 @@
-//! NSPasteboard integration: reading clipboard snapshots with Maccy-compatible
-//! ignore rules and writing history items back to the system pasteboard.
-//!
-//! Observation from the shipped Maccy 2.8.0 binary (see
-//! `docs/REVERSE_ENGINEERING.md`): it links AppKit/Carbon, uses
-//! `NSPasteboard.generalPasteboard`, and recognises the pasteboard types
-//! `public.utf8-plain-text`/string, RTF, HTML, PNG, TIFF, file URLs and custom
-//! `org.nspasteboard.*` ignore markers.
+//! NSPasteboard 系统剪贴板集成：支持预编译忽略规则、多类型内容读取与回写。
 
 use crate::config::Config;
 use crate::model::{Item, ItemKind, NewItem};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
+use objc2::AllocAnyThread;
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypeFileURL,
+    NSBitmapImageFileType, NSBitmapImageRep, NSCompositingOperation, NSDeviceRGBColorSpace,
+    NSGraphicsContext, NSImageInterpolation, NSPasteboard, NSPasteboardTypeFileURL,
     NSPasteboardTypeHTML, NSPasteboardTypePNG, NSPasteboardTypeRTF, NSPasteboardTypeString,
     NSPasteboardTypeTIFF, NSPasteboardTypeURL, NSPasteboardWriting, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSData, NSDictionary, NSString, NSURL};
-use regex::RegexBuilder;
+use objc2_foundation::{NSArray, NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString, NSURL};
+use regex::{Regex, RegexBuilder};
+use std::collections::HashSet;
 
 #[derive(Debug, Clone, Default)]
 pub struct AppInfo {
     pub name: Option<String>,
     pub bundle_id: Option<String>,
+}
+
+/// 预编译的忽略规则缓存，仅在配置加载或更新时构建一次，消除轮询时的正则重编译开销。
+pub struct CompiledRules {
+    ignored_types: HashSet<String>,
+    ignored_apps: HashSet<String>,
+    ignore_all_except_listed: bool,
+    ignored_regexps: Vec<Regex>,
+}
+
+impl CompiledRules {
+    pub fn from_config(config: &Config) -> Self {
+        let ignored_types = config.ignored_pasteboard_types.iter().cloned().collect();
+        let ignored_apps = config.ignored_apps.iter().cloned().collect();
+        let ignored_regexps = config
+            .ignored_regexps
+            .iter()
+            .filter_map(|pattern| {
+                RegexBuilder::new(pattern)
+                    .case_insensitive(true)
+                    .size_limit(1 << 20)
+                    .build()
+                    .ok()
+            })
+            .collect();
+        Self {
+            ignored_types,
+            ignored_apps,
+            ignore_all_except_listed: config.ignore_all_apps_except_listed,
+            ignored_regexps,
+        }
+    }
+
+    pub fn is_ignored_type(&self, pb_types: &[String]) -> bool {
+        pb_types.iter().any(|t| self.ignored_types.contains(t))
+    }
+
+    pub fn is_ignored_app(&self, info: &AppInfo) -> bool {
+        let Some(bundle) = info.bundle_id.as_deref() else {
+            return self.ignore_all_except_listed;
+        };
+        let listed = self.ignored_apps.contains(bundle);
+        if self.ignore_all_except_listed {
+            !listed
+        } else {
+            listed
+        }
+    }
+
+    pub fn matches_ignored_regex(&self, text: &str) -> bool {
+        self.ignored_regexps.iter().any(|re| re.is_match(text))
+    }
 }
 
 pub fn frontmost_app_info() -> AppInfo {
@@ -49,39 +97,22 @@ pub fn pasteboard_change_count() -> isize {
     clipboard().changeCount()
 }
 
+#[cfg(test)]
 fn is_ignored_type(pb_types: &[String], ignored: &[String]) -> bool {
     pb_types.iter().any(|t| ignored.iter().any(|ig| ig == t))
 }
 
+#[cfg(test)]
 fn is_ignored_app(info: &AppInfo, config: &Config) -> bool {
-    let Some(bundle) = info.bundle_id.as_deref() else {
-        return config.ignore_all_apps_except_listed;
-    };
-    let listed = config.ignored_apps.iter().any(|a| a == bundle);
-    if config.ignore_all_apps_except_listed {
-        !listed
-    } else {
-        listed
-    }
+    CompiledRules::from_config(config).is_ignored_app(info)
 }
 
+#[cfg(test)]
 fn matches_ignored_regex(text: &str, config: &Config) -> bool {
-    for pattern in &config.ignored_regexps {
-        if let Ok(re) = RegexBuilder::new(pattern)
-            .case_insensitive(true)
-            .size_limit(1 << 20)
-            .build()
-        {
-            if re.is_match(text) {
-                return true;
-            }
-        }
-    }
-    false
+    CompiledRules::from_config(config).matches_ignored_regex(text)
 }
 
-/// Convert arbitrary image bytes (e.g. TIFF from Preview) to PNG and report
-/// pixel dimensions.
+/// 将任意图像字节（如 TIFF / JPEG）统一转为 PNG 并返回像素宽高。
 fn png_from_image_data(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     let nsdata = NSData::with_bytes(data);
     let rep = NSBitmapImageRep::imageRepWithData(&nsdata)?;
@@ -109,6 +140,67 @@ fn tiff_from_png(png: &[u8]) -> Option<Vec<u8>> {
     let tiff =
         unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::TIFF, &props) }?;
     Some(tiff.to_vec())
+}
+
+/// 按最长边 `max_px` 生成轻量缩略图 PNG；若原图本身足够小则直接返回 `None` 以便复用原图字节。
+pub fn thumbnail_png_from_png(png: &[u8], max_px: u32) -> Option<Vec<u8>> {
+    if max_px == 0 {
+        return None;
+    }
+    let nsdata = NSData::with_bytes(png);
+    let src_rep = NSBitmapImageRep::imageRepWithData(&nsdata)?;
+    let src_w = src_rep.pixelsWide().max(0) as u32;
+    let src_h = src_rep.pixelsHigh().max(0) as u32;
+    if src_w == 0 || src_h == 0 || (src_w <= max_px && src_h <= max_px) {
+        return None;
+    }
+
+    let scale = (max_px as f64) / (src_w.max(src_h) as f64);
+    let dst_w = ((src_w as f64 * scale).round() as isize).max(1);
+    let dst_h = ((src_h as f64 * scale).round() as isize).max(1);
+
+    let dst_rep = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            dst_w,
+            dst_h,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            0,
+            0,
+        )
+    }?;
+
+    let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&dst_rep)?;
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&ctx));
+    ctx.setImageInterpolation(NSImageInterpolation::High);
+
+    let dst_rect = NSRect::new(
+        NSPoint::new(0.0, 0.0),
+        NSSize::new(dst_w as f64, dst_h as f64),
+    );
+    let _ = unsafe {
+        src_rep.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
+            dst_rect,
+            NSRect::ZERO,
+            NSCompositingOperation::Copy,
+            1.0,
+            false,
+            None,
+        )
+    };
+    ctx.flushGraphics();
+    NSGraphicsContext::restoreGraphicsState_class();
+
+    let props: Retained<NSDictionary<NSString, objc2::runtime::AnyObject>> = NSDictionary::new();
+    let out =
+        unsafe { dst_rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }?;
+    Some(out.to_vec())
 }
 
 fn read_file_paths(pb: &NSPasteboard) -> Vec<String> {
@@ -148,10 +240,12 @@ fn read_image(pb: &NSPasteboard) -> Option<(Vec<u8>, u32, u32)> {
     None
 }
 
-/// Called after `changeCount` changes. Returns `None` when the snapshot should
-/// be ignored (concealed/transient types, ignored app, ignored regex, or empty
-/// / disabled content types).
-pub fn read_clipboard(config: &Config, screenshot_pending: bool) -> Option<NewItem> {
+/// 在 `changeCount` 变化后读取系统剪贴板快照，命中忽略规则或为空时返回 `None`。
+pub fn read_clipboard(
+    config: &Config,
+    rules: &CompiledRules,
+    screenshot_pending: bool,
+) -> Option<NewItem> {
     let pb = clipboard();
     let pb_types: Vec<String> = pb
         .types()
@@ -171,15 +265,15 @@ pub fn read_clipboard(config: &Config, screenshot_pending: bool) -> Option<NewIt
     };
     if let Some(bundle) = source.bundle_id.as_deref() {
         if bundle == "dev.pastey.Pastey" && !screenshot_pending {
-            // Clipboard writes triggered by our own UI are tracked separately.
+            // 自身前端发起的剪贴板回写已单独追踪，无需重复采集。
             return None;
         }
     }
 
-    if !screenshot_pending && is_ignored_type(&pb_types, &config.ignored_pasteboard_types) {
+    if !screenshot_pending && rules.is_ignored_type(&pb_types) {
         return None;
     }
-    if !screenshot_pending && is_ignored_app(&source, config) {
+    if !screenshot_pending && rules.is_ignored_app(&source) {
         return None;
     }
 
@@ -238,14 +332,11 @@ pub fn read_clipboard(config: &Config, screenshot_pending: bool) -> Option<NewIt
         return None;
     }
 
-    if !screenshot_pending {
-        let haystack = {
-            let mut s = item.text.clone().unwrap_or_default();
-            s.push('\n');
-            s.push_str(&item.file_paths.join("\n"));
-            s
-        };
-        if matches_ignored_regex(&haystack, config) {
+    if !screenshot_pending && !config.ignored_regexps.is_empty() {
+        let mut haystack = item.text.clone().unwrap_or_default();
+        haystack.push('\n');
+        haystack.push_str(&item.file_paths.join("\n"));
+        if rules.matches_ignored_regex(&haystack) {
             return None;
         }
     }
@@ -437,5 +528,36 @@ mod tests {
         let bytes = png.to_vec();
         assert_eq!(png_dimensions(&bytes), Some((3, 2)));
         assert!(tiff_from_png(&bytes).is_some());
+    }
+
+    #[test]
+    fn thumbnail_downscales_large_png() {
+        use objc2_app_kit::NSBitmapImageRep;
+        let rep = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                std::ptr::null_mut(),
+                400,
+                200,
+                8,
+                4,
+                true,
+                false,
+                objc2_app_kit::NSDeviceRGBColorSpace,
+                0,
+                0,
+            )
+        }
+        .expect("bitmap rep");
+        let props: Retained<NSDictionary<NSString, objc2::runtime::AnyObject>> =
+            NSDictionary::new();
+        let png =
+            unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }
+                .expect("png encode");
+        let bytes = png.to_vec();
+        let thumb = thumbnail_png_from_png(&bytes, 64).expect("thumbnail generated");
+        assert_eq!(png_dimensions(&thumb), Some((64, 32)));
+        // 小于 max_px 时返回 None 以直接复用原图字节。
+        assert!(thumbnail_png_from_png(&thumb, 64).is_none());
     }
 }
