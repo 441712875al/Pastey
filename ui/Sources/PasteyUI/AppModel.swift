@@ -1,9 +1,9 @@
 import AppKit
+import Carbon.HIToolbox
 import Combine
 import SwiftUI
 
-/// Front-end state and orchestration. The Rust engine is the source of truth
-/// for history/config; this model mirrors it for SwiftUI and drives actions.
+/// 前端状态与协调中心：与 Rust 引擎保持轻量同步，驱动面板、快捷键、截图与贴图交互。
 final class AppModel: ObservableObject {
     let engine = EngineClient()
 
@@ -16,12 +16,14 @@ final class AppModel: ObservableObject {
     @Published var panelVisible: Bool = false
     @Published var settingsOpen: Bool = false
     @Published var settingsTab: String = "general"
-    @Published var imageCache: [Int: NSImage] = [:]
+    @Published var thumbnailCache: [Int: NSImage] = [:]
+    @Published var fullImageCache: [Int: NSImage] = [:]
     @Published var capturingScreenshot: Bool = false
 
     private(set) var itemsByID: [Int: EngineItem] = [:]
-    private var loadingImages: Set<Int> = []
-    private var imageWaiters: [Int: [(NSImage?) -> Void]] = [:]
+    private var loadingThumbs: Set<Int> = []
+    private var loadingFullImages: Set<Int> = []
+    private let imageDecodeQueue = DispatchQueue(label: "dev.pastey.image.decode", qos: .userInitiated, attributes: .concurrent)
     private var noticeWorkItem: DispatchWorkItem?
     private var newestStampSeen: Int64 = 0
     private let hotkeys = HotKeyManager()
@@ -29,23 +31,24 @@ final class AppModel: ObservableObject {
     var recordShortcut: ((Shortcut) -> Void)?
     @Published private var pendingConfig: Config?
     private var configRevision = 0
+    private var queryRevision = 0
     private var pendingScreenshotNotice: String?
     private var screenshotPreviousApp: NSRunningApplication?
     private var savingScreenshot = false
     var isScreenshotEditorVisible: (() -> Bool)?
 
-    // Wired by AppDelegate / PanelController.
+    // 由 AppDelegate / PanelController 绑定
     var onTogglePopup: (() -> Void)?
-    var onHidePanel: ((Bool) -> Void)?
+    /// 参数为是否恢复前序应用焦点，返回值为前序应用的进程 PID（用于极速自动粘贴探测）。
+    var onHidePanel: ((Bool) -> pid_t?)?
     var onOpenSettings: (() -> Void)?
-    var onOpenPreviewSettings: (() -> Void)?
     var onLayoutChange: (() -> Void)?
     var onStatusChange: (() -> Void)?
     var onQuit: (() -> Void)?
     var onScreenshotCaptured: ((URL) -> Void)?
     var onPinImage: ((CGImage, UiLang) -> Void)?
 
-    // MARK: Derived state
+    // MARK: - 派生状态
 
     var config: Config { pendingConfig ?? state.config }
     var lang: UiLang { UiLang.resolve(config.language) }
@@ -67,23 +70,26 @@ final class AppModel: ObservableObject {
         config.searchVisibility == .always || !query.isEmpty
     }
 
-    /// Exact popup height for the current view/selection count (the panel uses
-    /// this to resize itself, preserving the top-left corner).
+    /// 弹出面板当前精确高度（固定左上角动态伸缩）。
     var panelHeight: CGFloat {
-        if viewMode == .preview { return 568 }
+        if viewMode == .preview { return 520 }
         let header = showSearch ? Metrics.headerHeight : 0
         let rows: CGFloat = state.visible.isEmpty
-            ? 188
-            : CGFloat(min(state.visible.count, 8)) * Metrics.rowHeight + 8
+            ? 176
+            : CGFloat(min(state.visible.count, Metrics.maxVisibleRows)) * Metrics.rowHeight + 8
         let footer = config.showFooter ? Metrics.footerHeight : 0
         return header + rows + footer
     }
 
     func item(_ id: Int) -> EngineItem? { itemsByID[id] }
 
-    func image(_ id: Int) -> NSImage? { imageCache[id] }
+    func thumbnail(_ id: Int) -> NSImage? { thumbnailCache[id] ?? fullImageCache[id] }
 
-    // MARK: Lifecycle
+    func image(_ id: Int) -> NSImage? { fullImageCache[id] ?? thumbnailCache[id] }
+
+    func hasFullImage(_ id: Int) -> Bool { fullImageCache[id] != nil }
+
+    // MARK: - 生命周期
 
     func start() {
         engine.onEvent = { [weak self] event in self?.handleEvent(event) }
@@ -132,7 +138,12 @@ final class AppModel: ObservableObject {
         itemsByID = Dictionary(new.items.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         state = new
         let validIDs = Set(new.items.map(\.id))
-        imageCache = imageCache.filter { validIDs.contains($0.key) }
+        if thumbnailCache.count > validIDs.count {
+            thumbnailCache = thumbnailCache.filter { validIDs.contains($0.key) }
+        }
+        if !fullImageCache.isEmpty {
+            fullImageCache = fullImageCache.filter { validIDs.contains($0.key) }
+        }
 
         let newNewest = new.items.map(\.lastCopiedAt).max() ?? 0
         newestStampSeen = newNewest
@@ -153,19 +164,44 @@ final class AppModel: ObservableObject {
         onStatusChange?()
     }
 
-    // MARK: History interactions
+    // MARK: - 历史面板交互
 
     func prepareForShow() {
         viewMode = .history
+        let hadQuery = !query.isEmpty || !state.query.isEmpty
         query = ""
         selectedIndex = 0
         notice = nil
         noticeWorkItem?.cancel()
         panelVisible = true
-        engine.send("set_query", ["query": ""]) { [weak self] response in
-            guard let self, response.ok, let state = response.state else { return }
-            self.applyState(state, keepSelection: false)
+
+        if hadQuery {
+            queryRevision += 1
+            let rev = queryRevision
+            engine.send("set_query", ["query": "", "fast": true]) { [weak self] response in
+                guard let self, rev == self.queryRevision, response.ok else { return }
+                if let visible = response.visible {
+                    self.state.query = ""
+                    self.state.visible = visible
+                    self.selectedIndex = 0
+                    self.onLayoutChange?()
+                } else if let state = response.state {
+                    self.applyState(state, keepSelection: false)
+                }
+            }
         }
+
+        // 异步触发一次轻量即时轮询，确保刚复制的内容在打开面板首帧立即可见，无变化时零状态传输。
+        engine.send("poll_now") { [weak self] response in
+            guard let self, response.ok, response.changed == true, let state = response.state else { return }
+            self.applyState(state, fromEvent: true, keepSelection: false)
+            if response.screenshotSaved == true {
+                let message = self.pendingScreenshotNotice ?? self.t("Screenshot saved", "截图已保存")
+                self.pendingScreenshotNotice = nil
+                self.setNotice(message, kind: .success, duration: 3)
+            }
+        }
+
         onLayoutChange?()
         onStatusChange?()
     }
@@ -173,6 +209,10 @@ final class AppModel: ObservableObject {
     func panelDidHide() {
         panelVisible = false
         viewMode = .history
+        // 关闭面板时释放高清预览大图内存，仅保留轻量缩略图缓存。
+        if !fullImageCache.isEmpty {
+            fullImageCache.removeAll()
+        }
         onStatusChange?()
     }
 
@@ -180,10 +220,20 @@ final class AppModel: ObservableObject {
         guard newValue != query else { return }
         query = newValue
         selectedIndex = 0
+        queryRevision += 1
+        let rev = queryRevision
         onLayoutChange?()
-        engine.send("set_query", ["query": newValue]) { [weak self] response in
-            guard let self, response.ok, let state = response.state else { return }
-            self.applyState(state, keepSelection: false)
+        engine.send("set_query", ["query": newValue, "fast": true]) { [weak self] response in
+            guard let self, rev == self.queryRevision, response.ok else { return }
+            if let visible = response.visible {
+                self.state.query = response.query ?? newValue
+                self.state.visible = visible
+                self.selectedIndex = 0
+                self.onLayoutChange?()
+                self.onStatusChange?()
+            } else if let state = response.state {
+                self.applyState(state, keepSelection: false)
+            }
         }
     }
 
@@ -193,6 +243,12 @@ final class AppModel: ObservableObject {
         selectedIndex = (selectedIndex + delta + count) % count
     }
 
+    func jumpToEdge(top: Bool) {
+        let count = state.visible.count
+        guard count > 0 else { return }
+        selectedIndex = top ? 0 : count - 1
+    }
+
     func select(id: Int) {
         if let idx = state.visible.firstIndex(of: id) {
             selectedIndex = idx
@@ -200,18 +256,38 @@ final class AppModel: ObservableObject {
     }
 
     func clickItem(_ id: Int) {
-        let flags = NSEvent.modifierFlags
-        let opt = flags.contains(.option)
+        let flags = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let cmd = flags.contains(.command)
         let shift = flags.contains(.shift)
+        let opt = flags.contains(.option)
         select(id: id)
-        copySelected(opt: opt, shift: shift)
+        // Shift（或兼容旧习惯 Option+Shift）纯文本粘贴；Command 反转自动粘贴行为。
+        let plain = shift
+        let paste = (cmd || opt) ? !config.pasteAutomatically : config.pasteAutomatically
+        copyItem(id: id, paste: paste, plain: plain, close: true)
     }
 
-    func copySelected(opt: Bool, shift: Bool) {
+    /// 按当前选中项执行复制/粘贴（保留旧签名兼容自测，同时支持新的纯文本与互补动作语义）。
+    func copySelected(opt: Bool = false, shift: Bool = false, invertPaste: Bool = false) {
         guard let id = selectedID else { return }
-        let paste = opt || config.pasteAutomatically
-        let plain = opt && shift
+        let plain = shift
+        let paste: Bool
+        if invertPaste {
+            paste = !config.pasteAutomatically
+        } else if opt && !shift {
+            paste = true
+        } else {
+            paste = config.pasteAutomatically
+        }
         copyItem(id: id, paste: paste, plain: plain, close: true)
+    }
+
+    /// `⌘1` ~ `⌘9` 快速选中并执行可见列表第 `index`（0-based）条记录。
+    func triggerQuickIndex(_ index: Int, plain: Bool = false) {
+        guard index >= 0 && index < state.visible.count else { return }
+        selectedIndex = index
+        let id = state.visible[index]
+        copyItem(id: id, paste: config.pasteAutomatically, plain: plain, close: true)
     }
 
     func copyItem(id: Int, paste: Bool, plain: Bool, close: Bool) {
@@ -222,9 +298,16 @@ final class AppModel: ObservableObject {
                 return
             }
             if let state = response.state { self.applyState(state, keepSelection: true) }
-            guard close else { return }
+            guard close else {
+                self.setNotice(
+                    plain ? self.t("Copied as plain text", "已复制纯文本") : self.t("Copied", "已复制"),
+                    kind: .success,
+                    duration: 1.8
+                )
+                return
+            }
             self.viewMode = .history
-            self.onHidePanel?(true)
+            let targetPID = self.onHidePanel?(true)
             if paste {
                 guard Permissions.accessibilityTrusted else {
                     self.setNotice(
@@ -234,9 +317,7 @@ final class AppModel: ObservableObject {
                     )
                     return
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                    PasteHelper.sendCmdV()
-                }
+                PasteHelper.pasteWhenReady(targetPID: targetPID)
             }
         }
     }
@@ -248,7 +329,7 @@ final class AppModel: ObservableObject {
             self.setNotice(
                 pinned ? self.t("Pinned", "已固定") : self.t("Unpinned", "已取消固定"),
                 kind: .success,
-                duration: 2.2
+                duration: 2.0
             )
         }
     }
@@ -276,7 +357,7 @@ final class AppModel: ObservableObject {
                 self.viewMode = .history
                 self.onLayoutChange?()
             }
-            self.setNotice(self.t("Deleted", "已删除"), kind: .success, duration: 2.2)
+            self.setNotice(self.t("Deleted", "已删除"), kind: .success, duration: 2.0)
         }
     }
 
@@ -312,8 +393,11 @@ final class AppModel: ObservableObject {
     }
 
     func enterPreview() {
-        guard selectedID != nil else { return }
+        guard let id = selectedID else { return }
         viewMode = .preview
+        if item(id)?.kind == "image" {
+            loadFullImageIfNeeded(id)
+        }
         onLayoutChange?()
     }
 
@@ -323,7 +407,15 @@ final class AppModel: ObservableObject {
         onLayoutChange?()
     }
 
-    // MARK: Config & settings
+    func togglePreview() {
+        if viewMode == .preview {
+            leavePreview()
+        } else {
+            enterPreview()
+        }
+    }
+
+    // MARK: - 配置与偏好设置
 
     @discardableResult
     func updateConfig(_ newConfig: Config, noticeText: String? = nil, noticeKind: NoticeKind = .success) -> Bool {
@@ -441,10 +533,10 @@ final class AppModel: ObservableObject {
     }
 
     func showAboutNotice() {
-        setNotice("Pastey \(AppInfo.version) · Rust + SwiftUI", kind: .success, duration: 4)
+        setNotice("Pastey \(AppInfo.version) · macOS Clipboard Manager", kind: .success, duration: 4)
     }
 
-    // MARK: Notices
+    // MARK: - 提示通知
 
     func setNotice(_ text: String, kind: NoticeKind = .success, duration: TimeInterval = 3) {
         noticeWorkItem?.cancel()
@@ -461,7 +553,7 @@ final class AppModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
     }
 
-    // MARK: Screenshots
+    // MARK: - 截图与贴图
 
     func requestScreenshot(_ mode: CaptureMode? = nil) {
         guard !captureInProgress else { return }
@@ -476,12 +568,12 @@ final class AppModel: ObservableObject {
         if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != pid {
             screenshotPreviousApp = front
         }
-        if panelVisible { onHidePanel?(true) }
+        if panelVisible { _ = onHidePanel?(true) }
         capturingScreenshot = true
         onStatusChange?()
 
-        // Let WindowServer remove the history panel or status menu before capture.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { [weak self] in
+        // 留出极短时间让 WindowServer 移除浮动面板或菜单遮挡后再执行屏幕采集。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             guard let self else { return }
             let url = ScreenshotLauncher.makeTempURL()
             let launched = ScreenshotLauncher.launch(mode, to: url) { [weak self] process in
@@ -520,7 +612,6 @@ final class AppModel: ObservableObject {
         screenshotPreviousApp = nil
     }
 
-    /// Called by the editor window after the user cancels or saves to disk.
     func screenshotEditorClosed(notice text: String?, kind: NoticeKind = .success) {
         capturingScreenshot = false
         if let text {
@@ -531,8 +622,6 @@ final class AppModel: ObservableObject {
         reactivateScreenshotPreviousApp()
     }
 
-    /// Arms the engine so the image is stored as a screenshot, then copies it to
-    /// the pasteboard (PNG + TIFF) so other apps can paste it immediately.
     func saveScreenshot(cgImage: CGImage, pngData: Data, pin: Bool) {
         capturingScreenshot = false
         savingScreenshot = true
@@ -562,7 +651,6 @@ final class AppModel: ObservableObject {
         reactivateScreenshotPreviousApp()
     }
 
-    /// Pin an existing image from history on top of all windows.
     func pinImageToDesktop(item: EngineItem) {
         guard item.kind == "image" else { return }
         engine.send("get_image", ["id": item.id]) { [weak self] response in
@@ -578,7 +666,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: Global hotkeys
+    // MARK: - 全局快捷键同步
 
     private func shortcutConfig(_ config: Config) -> [String] {
         ShortcutAction.allCases.map { config[keyPath: $0.keyPath] }
@@ -591,7 +679,19 @@ final class AppModel: ObservableObject {
         lastShortcutConfig = desired
     }
 
-    // MARK: Keyboard handling (called from the panel's local event monitor)
+    // MARK: - 面板内键盘事件处理（精简核心快捷键，完全遵循 macOS 原生直觉）
+
+    private static let numberKeyCodes: [UInt16: Int] = [
+        UInt16(kVK_ANSI_1): 0,
+        UInt16(kVK_ANSI_2): 1,
+        UInt16(kVK_ANSI_3): 2,
+        UInt16(kVK_ANSI_4): 3,
+        UInt16(kVK_ANSI_5): 4,
+        UInt16(kVK_ANSI_6): 5,
+        UInt16(kVK_ANSI_7): 6,
+        UInt16(kVK_ANSI_8): 7,
+        UInt16(kVK_ANSI_9): 8,
+    ]
 
     func handleKey(_ event: NSEvent) -> Bool {
         guard panelVisible else { return false }
@@ -602,84 +702,97 @@ final class AppModel: ObservableObject {
         let shift = flags.contains(.shift)
         let ctrl = flags.contains(.control)
 
-        if code == 1 && cmd && shift && !opt && !ctrl {
-            requestScreenshot()
+        // ⌘1 ~ ⌘9 快速粘贴/复制对应序号条目（配合 ⇧⌘1 ~ ⇧⌘9 为纯文本）
+        if cmd && !opt && !ctrl, let quickIdx = Self.numberKeyCodes[code] {
+            triggerQuickIndex(quickIdx, plain: shift)
             return true
+        }
+
+        // ⌘, 打开偏好设置；⌘W 关闭面板
+        if cmd && !opt && !ctrl && !shift {
+            if code == UInt16(kVK_ANSI_Comma) {
+                onOpenSettings?()
+                return true
+            }
+            if code == UInt16(kVK_ANSI_W) {
+                _ = onHidePanel?(true)
+                return true
+            }
+            // ⌘Y 快速查看预览（macOS Finder Quick Look 标准快捷键）
+            if code == UInt16(kVK_ANSI_Y) {
+                togglePreview()
+                return true
+            }
+            // ⌘P 固定 / 取消固定当前条目
+            if code == UInt16(kVK_ANSI_P) {
+                togglePinSelected()
+                return true
+            }
+            // ⌘⌫ / ⌘⌦ 删除当前选中的单条记录（不再危险清空整个历史库）
+            if code == UInt16(kVK_Delete) || code == UInt16(kVK_ForwardDelete) {
+                deleteSelected()
+                return true
+            }
+        }
+
+        // ⌃N / ⌃P 原生 macOS 风格上下移动选择
+        if ctrl && !cmd && !opt && !shift {
+            if code == UInt16(kVK_ANSI_N) {
+                moveSelection(1)
+                if viewMode == .preview, let id = selectedID, item(id)?.kind == "image" {
+                    loadFullImageIfNeeded(id)
+                }
+                return true
+            }
+            if code == UInt16(kVK_ANSI_P) {
+                moveSelection(-1)
+                if viewMode == .preview, let id = selectedID, item(id)?.kind == "image" {
+                    loadFullImageIfNeeded(id)
+                }
+                return true
+            }
         }
 
         if viewMode == .preview {
-            switch code {
-            case 53:
+            switch Int(code) {
+            case kVK_Escape, kVK_Space:
                 leavePreview()
                 return true
-            case 49 where ctrl:
-                leavePreview()
+            case kVK_DownArrow:
+                if cmd { jumpToEdge(top: false) } else { moveSelection(1) }
+                if let id = selectedID, item(id)?.kind == "image" { loadFullImageIfNeeded(id) }
                 return true
-            case 125:
-                moveSelection(1); return true
-            case 126:
-                moveSelection(-1); return true
-            case 36, 76:
-                copySelected(opt: opt, shift: shift); return true
-            case 35 where opt:
-                togglePinSelected(); return true
-            case 51 where opt:
-                deleteSelected(); return true
-            case 117 where opt:
-                deleteSelected(); return true
-            case 12 where cmd:
-                onQuit?(); return true
-            case 13 where cmd:
-                onHidePanel?(true); return true
+            case kVK_UpArrow:
+                if cmd { jumpToEdge(top: true) } else { moveSelection(-1) }
+                if let id = selectedID, item(id)?.kind == "image" { loadFullImageIfNeeded(id) }
+                return true
+            case kVK_Return, kVK_ANSI_KeypadEnter:
+                copySelected(opt: opt, shift: shift, invertPaste: cmd)
+                return true
             default:
-                return opt || ctrl || cmd
+                return false
             }
         }
 
-        switch code {
-        case 53: // Esc
+        switch Int(code) {
+        case kVK_Escape:
             if !query.isEmpty {
                 setQuery("")
             } else {
-                onHidePanel?(true)
+                _ = onHidePanel?(true)
             }
             return true
-        case 125:
-            moveSelection(1); return true
-        case 126:
-            moveSelection(-1); return true
-        case 36, 76:
-            copySelected(opt: opt, shift: shift); return true
-        case 51: // Backspace / Delete
-            if opt {
-                deleteSelected(); return true
-            }
-            if cmd {
-                clearHistory(includePinned: shift); return true
-            }
-            return false
-        case 117: // Forward delete
-            if opt { deleteSelected(); return true }
+        case kVK_DownArrow:
+            if cmd { jumpToEdge(top: false) } else { moveSelection(1) }
             return true
-        case 35: // P
-            if opt { togglePinSelected(); return true }
-            return false
-        case 43: // Comma
-            if cmd { onOpenSettings?(); return true }
-            return false
-        case 49: // Space
-            if ctrl { enterPreview(); return true }
-            return false
-        case 12: // Q
-            if cmd { onQuit?(); return true }
-            return false
-        case 13: // W
-            if cmd { onHidePanel?(true); return true }
-            return false
+        case kVK_UpArrow:
+            if cmd { jumpToEdge(top: true) } else { moveSelection(-1) }
+            return true
+        case kVK_Return, kVK_ANSI_KeypadEnter:
+            copySelected(opt: opt, shift: shift, invertPaste: cmd)
+            return true
         default:
-            if opt && !cmd && !ctrl { return true }
-            // When the search field is hidden ("during search" mode), start
-            // typing directly into the query.
+            // 搜索框隐藏模式（仅搜索时显示）下直接输入可见字符即唤起搜索；绝不拦截搜索框自身的 Option 文本编辑快捷键。
             if !showSearch && !cmd && !ctrl, let chars = event.characters, !chars.isEmpty {
                 let printable = chars.unicodeScalars.contains { !CharacterSet.controlCharacters.contains($0) }
                 if printable {
@@ -691,18 +804,42 @@ final class AppModel: ObservableObject {
         }
     }
 
-    // MARK: Image loading
+    // MARK: - 图像异步解码（缩略图与原图分离）
 
-    func loadImageIfNeeded(_ id: Int) {
-        if imageCache[id] != nil || loadingImages.contains(id) { return }
-        loadingImages.insert(id)
+    /// 列表视图按需加载 `128px` 轻量缩略图并在后台解码，大幅减少 IPC 负载与滚动内存开销。
+    func loadThumbnailIfNeeded(_ id: Int) {
+        if thumbnailCache[id] != nil || fullImageCache[id] != nil || loadingThumbs.contains(id) { return }
+        loadingThumbs.insert(id)
+        engine.send("get_image", ["id": id, "max_px": 128]) { [weak self] response in
+            guard let self else { return }
+            self.loadingThumbs.remove(id)
+            guard response.ok, let base64 = response.png else { return }
+            self.imageDecodeQueue.async { [weak self] in
+                guard let data = Data(base64Encoded: base64), let image = NSImage(data: data) else { return }
+                DispatchQueue.main.async {
+                    self?.thumbnailCache[id] = image
+                }
+            }
+        }
+    }
+
+    /// 预览视图按需加载完整分辨率原图。
+    func loadFullImageIfNeeded(_ id: Int) {
+        if fullImageCache[id] != nil || loadingFullImages.contains(id) { return }
+        loadingFullImages.insert(id)
         engine.send("get_image", ["id": id]) { [weak self] response in
             guard let self else { return }
-            self.loadingImages.remove(id)
-            guard response.ok, let base64 = response.png, let data = Data(base64Encoded: base64),
-                  let image = NSImage(data: data)
-            else { return }
-            self.imageCache[id] = image
+            self.loadingFullImages.remove(id)
+            guard response.ok, let base64 = response.png else { return }
+            self.imageDecodeQueue.async { [weak self] in
+                guard let data = Data(base64Encoded: base64), let image = NSImage(data: data) else { return }
+                DispatchQueue.main.async {
+                    self?.fullImageCache[id] = image
+                    if self?.thumbnailCache[id] == nil {
+                        self?.thumbnailCache[id] = image
+                    }
+                }
+            }
         }
     }
 }

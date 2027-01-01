@@ -66,12 +66,21 @@ enum SelfTest {
         var pinnedText = ""
         var unpinnedID = 0
         var previewDeleteID = 0
+        let otherInstanceRunning = NSRunningApplication
+            .runningApplications(withBundleIdentifier: "dev.pastey.Pastey")
+            .contains { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
 
         add(0.0) {
             check("engine state loaded", !model.state.configPath.isEmpty && model.state.items.count >= 6)
             check("status bar controller is wired to the panel", status.panelController != nil)
-            check("open hotkey registered", model.activeShortcut(.history) != nil)
-            check("screenshot hotkey registered", model.activeShortcut(.screenshot) != nil)
+            if otherInstanceRunning {
+                // 开发机后台已运行正式版 Pastey 时，默认热键由正式版独占持有，自测改用隔离组合键验证注册能力。
+                check("isolated open hotkey registered", model.setShortcut(.history, to: "ctrl+alt+shift+cmd+h") == nil && model.activeShortcut(.history) != nil)
+                check("isolated screenshot hotkey registered", model.setShortcut(.screenshot, to: "ctrl+alt+shift+cmd+j") == nil && model.activeShortcut(.screenshot) != nil)
+            } else {
+                check("open hotkey registered", model.activeShortcut(.history) != nil)
+                check("screenshot hotkey registered", model.activeShortcut(.screenshot) != nil)
+            }
             panel.showPopup()
             check("popup visible", panel.isPanelVisible)
             check("popup uses floating level", panel.popupWindowLevel == 3)
@@ -112,14 +121,44 @@ enum SelfTest {
             model.enterPreview()
         }
         add(0.3) {
-            check("preview mode entered", model.viewMode == .preview && model.panelHeight == 568)
+            check("preview mode entered", model.viewMode == .preview && model.panelHeight == 520)
             let before = model.selectedIndex
             model.moveSelection(1)
             check("preview arrow moves selection", model.selectedIndex != before)
-            model.leavePreview()
+            if let spaceEvent = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: " ",
+                charactersIgnoringModifiers: " ",
+                isARepeat: false,
+                keyCode: 49
+            ) {
+                check("Space key closes preview", model.handleKey(spaceEvent) && model.viewMode == .history)
+            } else {
+                model.leavePreview()
+            }
+            if let cmdYEvent = NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "y",
+                charactersIgnoringModifiers: "y",
+                isARepeat: false,
+                keyCode: 16
+            ) {
+                check("Cmd+Y toggles preview on", model.handleKey(cmdYEvent) && model.viewMode == .preview)
+                check("Cmd+Y toggles preview off", model.handleKey(cmdYEvent) && model.viewMode == .history)
+            }
         }
         add(0.3) {
-            check("leaving preview returns to history", model.viewMode == .history && model.panelHeight != 568)
+            check("leaving preview returns to history", model.viewMode == .history && model.panelHeight != 520)
             model.mutateConfig { $0.pasteAutomatically = false }
         }
         add(0.4) {
@@ -180,7 +219,8 @@ enum SelfTest {
             }
             model.settingsTab = "shortcuts"
             let original = model.activeShortcut(.history)
-            let duplicate = model.setShortcut(.history, to: "command+control+shift+s")
+            let captureCombo = otherInstanceRunning ? "ctrl+alt+shift+cmd+j" : "command+control+shift+s"
+            let duplicate = model.setShortcut(.history, to: captureCombo)
             check("reject equivalent shortcut already assigned to capture", duplicate != nil)
             check("conflict keeps the original global shortcut", model.activeShortcut(.history) == original)
             check("reject a bare letter as a global shortcut", model.setShortcut(.history, to: "p") != nil)
@@ -200,8 +240,13 @@ enum SelfTest {
             let saved = model.state.config
             check("capture defaults persist through engine", saved.screenshotMode == .window && saved.screenshotAction == .copy)
             check("appearance persists through engine", saved.appearance == .dark && saved.windowMaterial == .solid && saved.menuIcon == .camera)
-            check("restore global shortcuts", model.restoreShortcutDefaults())
-            check("default history shortcut is active again", model.activeShortcut(.history) == Shortcut(Config().openHotkey))
+            if otherInstanceRunning {
+                check("default shortcut occupied by running instance is detected", !model.restoreShortcutDefaults())
+                check("isolated shortcut restores cleanly", model.setShortcut(.history, to: "ctrl+alt+shift+cmd+h") == nil && model.activeShortcut(.history) == Shortcut("ctrl+alt+shift+cmd+h"))
+            } else {
+                check("restore global shortcuts", model.restoreShortcutDefaults())
+                check("default history shortcut is active again", model.activeShortcut(.history) == Shortcut(Config().openHotkey))
+            }
         }
         add(0.45) {
             check("footer restored", model.config.showFooter == true)

@@ -1,7 +1,6 @@
 import AppKit
 
-/// Menu bar item with a styled template icon, optional recent-copy title,
-/// rich context menu and Option-click pause shortcuts.
+/// 菜单栏状态项控制器：采用自适应单色系统模板图标，支持左键唤起面板、右键菜单与 Option+点击暂停监控。
 final class StatusBarController: NSObject {
     private let model: AppModel
     private let statusItem: NSStatusItem
@@ -15,7 +14,7 @@ final class StatusBarController: NSObject {
             button.target = self
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.toolTip = "Pastey — clipboard history"
+            button.toolTip = "Pastey"
         }
         update()
     }
@@ -27,7 +26,7 @@ final class StatusBarController: NSObject {
         return window.convertToScreen(button.convert(button.bounds, to: nil))
     }
 
-    // MARK: Status item appearance
+    // MARK: - 状态栏图标与文本更新
 
     func update() {
         guard let button = statusItem.button else { return }
@@ -42,29 +41,27 @@ final class StatusBarController: NSObject {
             title = model.t("Capturing…", "正在截图…")
         } else if let notice = noticeForStatus {
             if model.config.ignoreEvents { symbol = "pause.circle.fill" }
-            title = truncate(notice.text, 24)
+            title = truncate(notice.text, 22)
         } else if model.config.ignoreEvents {
             symbol = "pause.circle.fill"
             title = model.t("Paused", "已暂停")
         } else if model.config.showRecentCopyInMenuBar {
             if let recent = model.state.items.max(by: { ($0.lastCopiedAt, $0.id) < ($1.lastCopiedAt, $1.id) }) {
-                title = truncate(primaryLine(recent, special: false, lang: model.lang), 22)
+                title = truncate(primaryLine(recent, special: false, lang: model.lang), 20)
             }
         }
 
-        // All menu bar states use template symbols so they follow the system
-        // menu bar appearance instead of the colored app icon.
-        if let image = Self.symbol(symbol, pointSize: 15.5, weight: .medium) {
+        if let image = Self.symbol(symbol, pointSize: 15, weight: .medium) {
             button.image = image
             button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
         } else {
             button.image = nil
             button.imagePosition = .noImage
-            if title.isEmpty { title = "📋" }
+            if title.isEmpty { title = "Pastey" }
         }
-        button.attributedTitle = Self.title(title)
-        let history = menuTitle(model.t("Show History", "显示剪贴板历史"), shortcut: .history)
-        button.toolTip = "Pastey · " + history
+        button.attributedTitle = title.isEmpty ? NSAttributedString() : Self.title(" " + title)
+        let shortcutSuffix = model.activeShortcut(.history).map { " (\($0.label))" } ?? ""
+        button.toolTip = "Pastey" + shortcutSuffix
     }
 
     private static func symbol(_ name: String, pointSize: CGFloat, weight: NSFont.Weight) -> NSImage? {
@@ -80,27 +77,23 @@ final class StatusBarController: NSObject {
         NSAttributedString(
             string: text,
             attributes: [
-                .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+                .font: NSFont.menuBarFont(ofSize: 12),
                 .foregroundColor: NSColor.labelColor,
             ]
         )
     }
 
-    // MARK: Click handling
+    // MARK: - 点击与原生菜单
 
     @objc private func statusItemClicked(_ sender: Any?) {
         let event = NSApp.currentEvent
         let flags = event?.modifierFlags ?? []
-        if event?.type == .rightMouseUp {
+        if event?.type == .rightMouseUp || flags.contains(.control) {
             popUpMenu()
             return
         }
         if flags.contains(.option) {
-            if flags.contains(.shift) {
-                model.ignoreNext()
-            } else {
-                model.togglePause()
-            }
+            model.togglePause()
             return
         }
         model.onTogglePopup?()
@@ -113,26 +106,40 @@ final class StatusBarController: NSObject {
         statusItem.menu = nil
     }
 
-    private func menuIcon(_ name: String) -> NSImage? {
-        Self.symbol(name, pointSize: 13, weight: .medium)
-    }
-
     private func addItem(
         _ menu: NSMenu,
         _ title: String,
         _ action: Selector,
         key: String = "",
         modifiers: NSEvent.ModifierFlags = [],
-        icon: String? = nil
+        shortcut: ShortcutAction? = nil
     ) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
         item.target = self
         item.keyEquivalentModifierMask = modifiers
-        if let icon, let image = menuIcon(icon) {
-            item.image = image
+        if let shortcut, let active = model.activeShortcut(shortcut) {
+            applyShortcutEquivalent(active, to: item)
         }
         menu.addItem(item)
         return item
+    }
+
+    /// 将全局快捷键转换为原生 `NSMenuItem` 右侧标准修饰键显示，代替在标题字符串里手拼空格。
+    private func applyShortcutEquivalent(_ shortcut: Shortcut, to item: NSMenuItem) {
+        let parts = shortcut.serialized.split(separator: "+").map(String.init)
+        guard let keyToken = parts.last, keyToken.count == 1 else { return }
+        var mask: NSEvent.ModifierFlags = []
+        for mod in parts.dropLast() {
+            switch mod {
+            case "cmd": mask.insert(.command)
+            case "shift": mask.insert(.shift)
+            case "alt": mask.insert(.option)
+            case "ctrl": mask.insert(.control)
+            default: break
+            }
+        }
+        item.keyEquivalent = keyToken.lowercased()
+        item.keyEquivalentModifierMask = mask
     }
 
     private func buildMenu() -> NSMenu {
@@ -140,90 +147,47 @@ final class StatusBarController: NSObject {
         let menu = NSMenu()
         menu.autoenablesItems = false
 
-        _ = addItem(menu, menuTitle(tr(lang, "Show History", "显示剪贴板历史"), shortcut: .history), #selector(showPopup), icon: "clock.arrow.circlepath")
+        _ = addItem(menu, tr(lang, "Show Clipboard History", "显示剪贴板历史"), #selector(showPopup), shortcut: .history)
         menu.addItem(.separator())
-        addItem(menu, menuTitle(tr(lang, "Quick Screenshot", "快捷截图"), shortcut: .screenshot), #selector(quickCapture), icon: "camera.viewfinder")
-            .isEnabled = !model.captureInProgress
-        _ = addItem(menu, tr(lang, "Capture Region", "截取区域"), #selector(captureRegion), icon: "viewfinder")
-        _ = addItem(menu, tr(lang, "Capture Window", "截取窗口"), #selector(captureWindow), icon: "macwindow")
-        _ = addItem(menu, tr(lang, "Capture Full Screen", "截取整个屏幕"), #selector(captureFullScreen), icon: "display")
+
+        let quickShot = addItem(menu, tr(lang, "Quick Screenshot", "快捷截图"), #selector(quickCapture), shortcut: .screenshot)
+        quickShot.isEnabled = !model.captureInProgress
+        _ = addItem(menu, tr(lang, "Capture Region", "截取区域"), #selector(captureRegion))
+        _ = addItem(menu, tr(lang, "Capture Window", "截取窗口"), #selector(captureWindow))
+        _ = addItem(menu, tr(lang, "Capture Full Screen", "截取全屏"), #selector(captureFullScreen))
         menu.addItem(.separator())
-        let pause = addItem(
-            menu,
-            tr(lang, "Pause Monitoring", "暂停监控"),
-            #selector(togglePause),
-            icon: model.config.ignoreEvents ? "play.circle" : "pause.circle"
-        )
+
+        let pause = addItem(menu, tr(lang, "Pause Monitoring", "暂停剪贴板监控"), #selector(togglePause))
         pause.state = model.config.ignoreEvents ? .on : .off
-        _ = addItem(menu, tr(lang, "Ignore Next Copy", "忽略下一次复制"), #selector(ignoreNext), icon: "forward.end")
+        _ = addItem(menu, tr(lang, "Ignore Next Copy", "忽略下一次复制"), #selector(ignoreNext))
         menu.addItem(.separator())
-        _ = addItem(menu, tr(lang, "Clear Unpinned History", "清除未固定的记录"), #selector(clearUnpinned), icon: "trash")
-        _ = addItem(menu, tr(lang, "Clear All History", "清除全部记录"), #selector(clearAll), icon: "trash.fill")
+
+        _ = addItem(menu, tr(lang, "Clear Unpinned History", "清除未固定的记录"), #selector(clearUnpinned))
+        _ = addItem(menu, tr(lang, "Clear All History…", "清除全部记录"), #selector(clearAll))
         menu.addItem(.separator())
-        _ = addItem(menu, tr(lang, "Preferences…", "偏好设置…"), #selector(openPreferences), key: ",", modifiers: [.command], icon: "gearshape")
-        _ = addItem(menu, tr(lang, "Open Screen Recording Settings…", "打开屏幕录制权限设置…"), #selector(openScreenSettings), icon: "record.circle")
-        _ = addItem(menu, tr(lang, "About Pastey", "关于 Pastey"), #selector(about), icon: "info.circle")
-        menu.addItem(.separator())
-        _ = addItem(menu, tr(lang, "Quit Pastey", "退出 Pastey"), #selector(quit), key: "q", modifiers: [.command], icon: "power")
+
+        if !Permissions.screenRecordingTrusted {
+            _ = addItem(menu, tr(lang, "Grant Screen Recording Access…", "授权屏幕录制权限…"), #selector(openScreenSettings))
+            menu.addItem(.separator())
+        }
+
+        _ = addItem(menu, tr(lang, "Settings…", "偏好设置…"), #selector(openPreferences), key: ",", modifiers: [.command])
+        _ = addItem(menu, tr(lang, "Quit Pastey", "退出 Pastey"), #selector(quit), key: "q", modifiers: [.command])
         return menu
     }
 
-    private func menuTitle(_ title: String, shortcut: ShortcutAction) -> String {
-        guard let active = model.activeShortcut(shortcut) else { return title }
-        return title + "   " + active.label
-    }
+    // MARK: - 菜单动作
 
-    // MARK: Menu actions
-
-    @objc private func showPopup() {
-        panelController?.showPopup()
-    }
-
-    @objc private func quickCapture() {
-        model.requestScreenshot()
-    }
-
-    @objc private func captureRegion() {
-        model.requestScreenshot(.region)
-    }
-
-    @objc private func captureWindow() {
-        model.requestScreenshot(.window)
-    }
-
-    @objc private func captureFullScreen() {
-        model.requestScreenshot(.fullScreen)
-    }
-
-    @objc private func togglePause() {
-        model.togglePause()
-    }
-
-    @objc private func ignoreNext() {
-        model.ignoreNext()
-    }
-
-    @objc private func clearUnpinned() {
-        model.clearHistory(includePinned: false)
-    }
-
-    @objc private func clearAll() {
-        model.clearHistory(includePinned: true)
-    }
-
-    @objc private func openPreferences() {
-        panelController?.openSettings()
-    }
-
-    @objc private func openScreenSettings() {
-        model.openScreenRecordingSettings()
-    }
-
-    @objc private func about() {
-        model.showAboutNotice()
-    }
-
-    @objc private func quit() {
-        NSApp.terminate(nil)
-    }
+    @objc private func showPopup() { panelController?.showPopup() }
+    @objc private func quickCapture() { model.requestScreenshot() }
+    @objc private func captureRegion() { model.requestScreenshot(.region) }
+    @objc private func captureWindow() { model.requestScreenshot(.window) }
+    @objc private func captureFullScreen() { model.requestScreenshot(.fullScreen) }
+    @objc private func togglePause() { model.togglePause() }
+    @objc private func ignoreNext() { model.ignoreNext() }
+    @objc private func clearUnpinned() { model.clearHistory(includePinned: false) }
+    @objc private func clearAll() { model.clearHistory(includePinned: true) }
+    @objc private func openPreferences() { panelController?.openSettings() }
+    @objc private func openScreenSettings() { model.openScreenRecordingSettings() }
+    @objc private func quit() { NSApp.terminate(nil) }
 }

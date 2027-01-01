@@ -2,17 +2,19 @@ import AppKit
 import SwiftUI
 
 enum Metrics {
-    static let width: CGFloat = 560
-    static let headerHeight: CGFloat = 64
-    static let rowHeight: CGFloat = 52
-    static let footerHeight: CGFloat = 44
-    static let panelRadius: CGFloat = 24
+    static let width: CGFloat = 520
+    static let headerHeight: CGFloat = 46
+    static let rowHeight: CGFloat = 44
+    static let footerHeight: CGFloat = 32
+    static let panelRadius: CGFloat = 13
+    static let maxVisibleRows: Int = 9
 }
 
-// MARK: - Root
+// MARK: - 根容器
 
 struct RootView: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Group {
@@ -28,26 +30,22 @@ struct RootView: View {
         .overlay(
             RoundedRectangle(cornerRadius: Metrics.panelRadius, style: .continuous)
                 .strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(0.62), .white.opacity(0.14), .white.opacity(0.30)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
+                    colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.12),
+                    lineWidth: 0.5
                 )
                 .allowsHitTesting(false)
         )
     }
 }
 
-// MARK: - History
+// MARK: - 剪贴板历史主视图
 
 struct HistoryView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
         VStack(spacing: 0) {
-            // 隐藏搜索框时仍保留键盘焦点，支持直接输入唤起搜索。
+            // 隐藏搜索框模式下仍保留焦点，支持直接键入唤起搜索栏。
             HeaderView()
                 .frame(height: Metrics.headerHeight)
                 .opacity(model.showSearch ? 1 : 0)
@@ -58,10 +56,10 @@ struct HistoryView: View {
 
             if model.visibleIDs.isEmpty {
                 EmptyStateView()
-                    .frame(height: 188)
+                    .frame(height: 176)
             } else {
                 HistoryListView()
-                    .frame(height: CGFloat(min(model.visibleIDs.count, 8)) * Metrics.rowHeight + 8)
+                    .frame(height: CGFloat(min(model.visibleIDs.count, Metrics.maxVisibleRows)) * Metrics.rowHeight + 8)
             }
 
             if model.config.showFooter {
@@ -73,85 +71,88 @@ struct HistoryView: View {
     }
 }
 
+/// Spotlight 风格原生通栏搜索头：无自绘胶囊描边，干净通透。
 struct HeaderView: View {
     @EnvironmentObject var model: AppModel
     @FocusState private var searchFocused: Bool
 
     var body: some View {
-        HStack(spacing: 12) {
-            if model.config.showTitleBeforeSearchField {
-                HStack(spacing: 8) {
-                    PasteyLogo(size: 28)
-                    Text("Pastey")
-                        .font(.system(size: 16, weight: .regular))
-                        .foregroundStyle(.primary)
-                }
-            }
-
-            HStack(spacing: 8) {
+        VStack(spacing: 0) {
+            HStack(spacing: 9) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundStyle(searchFocused ? Color.accentColor : Color.secondary)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.secondary)
+
+                if model.config.showTitleBeforeSearchField {
+                    Text("Pastey")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Rectangle()
+                        .fill(Color(nsColor: .separatorColor))
+                        .frame(width: 1, height: 14)
+                }
+
                 TextField(
-                    model.t("Search clipboard history…", "搜索剪贴板历史…"),
+                    model.t("Search clipboard…", "搜索剪贴板…"),
                     text: Binding(get: { model.query }, set: { model.setQuery($0) })
                 )
                 .textFieldStyle(.plain)
-                .font(.system(size: 14, weight: .regular))
+                .font(.system(size: 14.5, weight: .regular))
                 .focused($searchFocused)
+
+                if model.config.ignoreEvents {
+                    Button {
+                        model.togglePause()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "pause.fill")
+                                .font(.system(size: 8.5, weight: .bold))
+                            Text(model.t("Paused", "已暂停"))
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Capsule().fill(Color.orange.opacity(0.14)))
+                    }
+                    .buttonStyle(.plain)
+                    .help(model.t("Click to resume monitoring", "点击恢复剪贴板监控"))
+                }
+
+                let visible = model.visibleIDs.count
+                let total = model.state.items.count
                 if !model.query.isEmpty {
+                    Text("\(visible)/\(total)")
+                        .font(.system(size: 11.5, weight: .regular).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                        .accessibilityLabel(model.t("Items shown", "当前显示条目数"))
+                        .accessibilityValue(model.t("\(visible) of \(total)", "共 \(total) 条，显示 \(visible) 条"))
+
                     Button {
                         model.setQuery("")
                         searchFocused = true
                     } label: {
                         Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 13, weight: .regular))
+                            .font(.system(size: 13.5))
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help(model.t("Clear search", "清除搜索"))
+                    .help(model.t("Clear search (Esc)", "清除搜索 (Esc)"))
                     .accessibilityLabel(model.t("Clear search", "清除搜索"))
+                } else if total > 0 {
+                    Text("\(total)")
+                        .font(.system(size: 11.5, weight: .regular).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                        .help(model.t("Items in history", "历史记录总数"))
                 }
             }
-            .padding(.horizontal, 12)
-            .frame(height: 34)
-            .background(
-                GlassBackdrop(
-                    shape: Capsule(),
-                    tint: searchFocused ? Color.accentColor.opacity(0.14) : nil,
-                    interactive: true,
-                    fallbackFill: Color.primary.opacity(0.05),
-                    fallbackStroke: Color.primary.opacity(0.10)
-                )
-            )
-            .overlay(
-                Capsule().strokeBorder(
-                    searchFocused ? Color.accentColor.opacity(0.45) : Color.clear,
-                    lineWidth: 1.2
-                )
-            )
-            .animation(.easeOut(duration: 0.15), value: searchFocused)
+            .padding(.horizontal, 14)
+            .frame(height: Metrics.headerHeight - 1)
 
-            let visible = model.visibleIDs.count
-            let total = model.state.items.count
-            Text(model.query.isEmpty ? "\(visible)" : "\(visible) / \(total)")
-                .font(.system(size: 11.5, weight: .medium, design: .rounded).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .frame(minWidth: 26, minHeight: 24)
-                .background(
-                    GlassBackdrop(
-                        shape: Capsule(),
-                        style: .clear,
-                        fallbackFill: Color.primary.opacity(0.05),
-                        fallbackStroke: Color.primary.opacity(0.08)
-                    )
-                )
-                .help(model.t("Items shown", "当前显示条目数"))
-                .accessibilityLabel(model.t("Items shown", "当前显示条目数"))
-                .accessibilityValue(model.t("\(visible) of \(total)", "共 \(total) 条，显示 \(visible) 条"))
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(height: 0.5)
         }
-        .padding(.horizontal, 14)
         .frame(height: Metrics.headerHeight)
         .onAppear {
             DispatchQueue.main.async { searchFocused = true }
@@ -170,23 +171,25 @@ struct HistoryListView: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView(.vertical, showsIndicators: true) {
                 LazyVStack(spacing: 0) {
-                    ForEach(model.visibleIDs, id: \.self) { id in
+                    ForEach(Array(model.visibleIDs.enumerated()), id: \.element) { rank, id in
                         if let item = model.item(id) {
-                            HistoryRow(item: item, isSelected: id == model.selectedID)
-                                .id(id)
+                            HistoryRow(
+                                item: item,
+                                rank: rank,
+                                isSelected: id == model.selectedID
+                            )
+                            .id(id)
                         }
                     }
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 6)
                 .padding(.vertical, 4)
             }
             .onChange(of: model.selectedID) { _, selectedID in
                 if let id = selectedID {
-                    withAnimation(.easeOut(duration: 0.12)) {
-                        proxy.scrollTo(id, anchor: .center)
-                    }
+                    proxy.scrollTo(id)
                 }
             }
             .onChange(of: model.query) { _, _ in
@@ -198,9 +201,11 @@ struct HistoryListView: View {
     }
 }
 
+/// 纯正 macOS 菜单/Spotlight 风格列表行：实心强调色选中态、零延迟键盘响应、左侧统一图标锚点、右侧 `⌘1–9` 快捷序号与右键菜单。
 struct HistoryRow: View {
     @EnvironmentObject var model: AppModel
     let item: EngineItem
+    let rank: Int
     let isSelected: Bool
     @State private var isHovered = false
 
@@ -213,133 +218,202 @@ struct HistoryRow: View {
         let lang = model.lang
         let title = primaryLine(item, special: model.config.showSpecialSymbols, lang: lang)
         let details = secondaryLine(item, lang: lang, showSpecial: model.config.showSpecialSymbols)
-        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
 
         Button {
             model.clickItem(item.id)
         } label: {
-            HStack(spacing: 10) {
-                if item.kind == "image" || item.kind == "files" {
-                    LeadingIconTile(item: item)
-                }
+            HStack(spacing: 9) {
+                RowLeadingAccessory(item: item, swatchColor: swatchColor, isSelected: isSelected)
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 1.5) {
                     Text(title)
-                        .font(.system(size: 13.5, weight: .regular))
-                        .foregroundStyle(.primary)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(isSelected ? Color.white : Color.primary)
                         .lineLimit(1)
                     Text(details)
                         .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.78) : Color.secondary)
                         .lineLimit(1)
                 }
 
-                Spacer(minLength: 4)
-
-                if let swatchColor {
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(Color(nsColor: swatchColor))
-                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.18)))
-                        .frame(width: 15, height: 15)
-                }
+                Spacer(minLength: 6)
 
                 if item.pinned {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 5, height: 5)
-                        .padding(.trailing, 4)
+                    Image(systemName: "pin.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.92) : Color.accentColor)
                         .help(model.t("Pinned", "已固定"))
                 }
+
+                if rank < 9 {
+                    Text("⌘\(rank + 1)")
+                        .font(.system(size: 11, weight: .regular).monospacedDigit())
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.76) : Color(nsColor: .tertiaryLabelColor))
+                }
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 12)
-            .frame(height: Metrics.rowHeight - 4)
+            .padding(.horizontal, 9)
+            .frame(height: Metrics.rowHeight - 2)
             .contentShape(shape)
             .background {
                 if isSelected {
-                    GlassBackdrop(
-                        shape: shape,
-                        tint: Color.accentColor.opacity(0.24),
-                        fallbackFill: Color.accentColor.opacity(0.16),
-                        fallbackStroke: Color.accentColor.opacity(0.32)
-                    )
+                    shape.fill(Color.accentColor)
                 } else if isHovered {
-                    shape.fill(Color.primary.opacity(0.07))
-                }
-            }
-            .overlay(alignment: .leading) {
-                if isSelected {
-                    Capsule()
-                        .fill(Color.accentColor)
-                        .frame(width: 3, height: 20)
-                        .padding(.leading, 4)
-                        .allowsHitTesting(false)
+                    shape.fill(Color.primary.opacity(0.055))
                 }
             }
         }
         .buttonStyle(.plain)
+        .padding(.vertical, 1)
+        .onHover { isHovered = $0 }
+        .contextMenu { rowContextMenu }
         .accessibilityLabel(Text(title))
         .accessibilityValue(Text(item.pinned ? "\(model.t("Pinned", "已固定")) · \(details)" : details))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .padding(.vertical, 2)
-        .onHover { isHovered = $0 }
-        .animation(.easeOut(duration: 0.12), value: isSelected)
-        .animation(.easeOut(duration: 0.12), value: isHovered)
+    }
+
+    @ViewBuilder private var rowContextMenu: some View {
+        Button {
+            model.copyItem(id: item.id, paste: model.config.pasteAutomatically, plain: false, close: true)
+        } label: {
+            Label(
+                model.config.pasteAutomatically ? model.t("Paste", "粘贴") : model.t("Copy", "复制"),
+                systemImage: model.config.pasteAutomatically ? "doc.on.clipboard.fill" : "doc.on.doc"
+            )
+        }
+
+        if item.kind == "text" {
+            Button {
+                model.copyItem(id: item.id, paste: model.config.pasteAutomatically, plain: true, close: true)
+            } label: {
+                Label(
+                    model.config.pasteAutomatically ? model.t("Paste as Plain Text", "纯文本粘贴") : model.t("Copy as Plain Text", "复制为纯文本"),
+                    systemImage: "textformat"
+                )
+            }
+        }
+
+        Button {
+            model.copyItem(id: item.id, paste: !model.config.pasteAutomatically, plain: false, close: true)
+        } label: {
+            Label(
+                model.config.pasteAutomatically ? model.t("Copy Only", "仅复制") : model.t("Copy and Paste", "复制并粘贴"),
+                systemImage: "clipboard"
+            )
+        }
+
+        Divider()
+
+        Button {
+            model.select(id: item.id)
+            model.enterPreview()
+        } label: {
+            Label(model.t("Quick Look", "快速预览"), systemImage: "eye")
+        }
+
+        if item.kind == "image" {
+            Button {
+                model.pinImageToDesktop(item: item)
+            } label: {
+                Label(model.t("Pin to Desktop", "贴在桌面"), systemImage: "macwindow.on.rectangle")
+            }
+        }
+
+        Button {
+            model.togglePin(id: item.id)
+        } label: {
+            Label(
+                item.pinned ? model.t("Unpin", "取消固定") : model.t("Pin", "固定"),
+                systemImage: item.pinned ? "pin.slash" : "pin"
+            )
+        }
+
+        Divider()
+
+        Button(role: .destructive) {
+            model.delete(id: item.id)
+        } label: {
+            Label(model.t("Delete", "删除"), systemImage: "trash")
+        }
     }
 }
 
-struct LeadingIconTile: View {
+/// 列表行左侧统一图标区：支持图片缩略图、Finder 文件图标、十六进制色块、来源应用图标与语义类型图标。
+private struct RowLeadingAccessory: View {
     @EnvironmentObject var model: AppModel
     let item: EngineItem
+    let swatchColor: NSColor?
+    let isSelected: Bool
 
-    private var size: CGFloat {
-        item.kind == "image" ? CGFloat(min(max(model.config.imageHeight, 24), 44)) : 36
+    private var imageTileSize: CGFloat {
+        CGFloat(min(max(model.config.imageHeight, 24), 34))
     }
 
     var body: some View {
-        content
-            .frame(width: size, height: size)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.8)
-            )
-            .shadow(color: Color.black.opacity(0.14), radius: 3, y: 1)
-    }
-
-    @ViewBuilder private var content: some View {
-        if item.kind == "image" {
-            if let image = model.image(item.id) {
-                Image(nsImage: image)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: size, height: size)
-                    .background(Color.primary.opacity(0.05))
-            } else {
-                placeholder(icon: item.isScreenshot ? "camera.fill" : "photo.fill")
-                    .task(id: item.id) { model.loadImageIfNeeded(item.id) }
+        switch item.kind {
+        case "image":
+            Group {
+                if let thumb = model.thumbnail(item.id) {
+                    Image(nsImage: thumb)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: imageTileSize, height: imageTileSize)
+                        .background(Color.black.opacity(0.06))
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(isSelected ? Color.white.opacity(0.18) : Color.primary.opacity(0.06))
+                        Image(systemName: item.isScreenshot ? "camera.viewfinder" : "photo")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(isSelected ? Color.white : Color.secondary)
+                    }
+                    .task(id: item.id) { model.loadThumbnailIfNeeded(item.id) }
+                }
             }
-        } else if item.kind == "files" {
+            .frame(width: imageTileSize, height: imageTileSize)
+            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(isSelected ? Color.white.opacity(0.45) : Color.primary.opacity(0.14), lineWidth: 0.5)
+            )
+
+        case "files":
             if let first = item.filePaths.first {
                 Image(nsImage: fileIcon(for: first))
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 32, height: 32)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 24, height: 24)
+                    .frame(width: 26, height: 26)
             } else {
-                placeholder(icon: "folder.fill")
+                Image(systemName: "folder")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(isSelected ? Color.white : Color.secondary)
+                    .frame(width: 26, height: 26)
             }
-        }
-    }
 
-    private func placeholder(icon: String) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.06))
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(.secondary)
+        default:
+            if let swatchColor {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(Color(nsColor: swatchColor))
+                    .frame(width: 19, height: 19)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(isSelected ? Color.white.opacity(0.85) : Color.primary.opacity(0.22), lineWidth: 1)
+                    )
+                    .frame(width: 26, height: 26)
+            } else if model.config.showApplicationIcons, let icon = appIcon(forBundle: item.sourceBundleId) {
+                Image(nsImage: icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 21, height: 21)
+                    .frame(width: 26, height: 26)
+            } else {
+                Image(systemName: textSemanticSymbol(item))
+                    .font(.system(size: 13.5, weight: .regular))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.90) : Color.secondary)
+                    .frame(width: 26, height: 26)
+            }
         }
     }
 }
@@ -350,116 +424,71 @@ struct EmptyStateView: View {
     var body: some View {
         let noHistory = model.state.items.isEmpty
         let title = noHistory
-            ? model.t("No clipboard history yet", "还没有剪贴板记录")
-            : model.t("No matches", "没有匹配项")
+            ? model.t("Clipboard History is Empty", "暂无剪贴板记录")
+            : model.t("No Matching Items", "无匹配结果")
         let subtitle: String = {
             if noHistory {
                 return model.t(
-                    "Copy something, or capture a screenshot to get started.",
-                    "复制任意内容，或截取一张屏幕截图开始使用。"
+                    "Copied text, images and files will appear here automatically.",
+                    "复制的文本、图片与文件会自动记录在此处。"
                 )
             }
             switch model.config.searchMode {
             case .fuzzy:
-                return model.t("Try fewer characters — fuzzy search finds subsequences.", "试试更少的关键字 — 模糊搜索支持子序列匹配。")
+                return model.t("Try shorter keywords for fuzzy matching.", "尝试更简短的关键词进行模糊检索。")
             case .exact:
-                return model.t("Exact substring search is on.", "当前为精确子串搜索。")
+                return model.t("Exact substring search is active.", "当前使用精确子串匹配。")
             case .regex:
-                return model.t("Regular expression search — check the pattern.", "正则表达式搜索 — 请检查表达式。")
+                return model.t("Regular expression search is active.", "当前使用正则表达式匹配。")
             }
         }()
 
         VStack(spacing: 8) {
-            ZStack {
-                GlassBackdrop(
-                    shape: Circle(),
-                    tint: Brand.blue.opacity(0.12),
-                    fallbackFill: Brand.blue.opacity(0.12),
-                    fallbackStroke: Brand.blue.opacity(0.18)
-                )
-                .frame(width: 52, height: 52)
-                Image(systemName: noHistory ? "list.clipboard" : "magnifyingglass")
-                    .font(.system(size: 22, weight: .regular))
-                    .foregroundStyle(Brand.blue)
-            }
+            Image(systemName: noHistory ? "doc.on.clipboard" : "magnifyingglass")
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(.tertiary)
             Text(title)
-                .font(.system(size: 15, weight: .regular))
+                .font(.system(size: 13.5, weight: .medium))
                 .foregroundStyle(.primary)
             Text(subtitle)
-                .font(.system(size: 12))
+                .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 370)
+                .frame(maxWidth: 340)
+
             if noHistory {
                 Button {
                     model.requestScreenshot()
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "camera.viewfinder").font(.system(size: 12, weight: .regular))
-                        Text(model.t("Capture a screenshot", "截取屏幕截图"))
-                            .font(.system(size: 12, weight: .regular))
-                        if let shortcut = model.activeShortcut(.screenshot) {
-                            KeyCap(text: shortcut.label, accent: true)
-                        }
-                    }
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 12)
-                    .frame(height: 30)
-                    .background(
-                        GlassBackdrop(
-                            shape: Capsule(),
-                            tint: Color.accentColor.opacity(0.22),
-                            interactive: true,
-                            fallbackFill: Color.accentColor.opacity(0.12),
-                            fallbackStroke: Color.accentColor.opacity(0.25)
-                        )
-                    )
+                    Label(model.t("Capture Screenshot", "截取屏幕截图"), systemImage: "camera.viewfinder")
                 }
-                .buttonStyle(PressableButtonStyle())
-                .padding(.top, 2)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.top, 4)
             } else {
-                Button(model.t("Clear search", "清除搜索")) { model.setQuery("") }
-                    .buttonStyle(.link)
-                    .padding(.top, 2)
+                Button(model.t("Clear Search", "清除搜索")) {
+                    model.setQuery("")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.top, 4)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
-// MARK: - Footer / shared controls
-
-struct KeyCap: View {
-    let text: String
-    var accent = false
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 10, weight: .regular, design: .rounded))
-            .foregroundStyle(accent ? Color.accentColor : Color.secondary)
-            .padding(.horizontal, 5.5)
-            .frame(minWidth: 21, minHeight: 19)
-            .background(
-                GlassBackdrop(
-                    shape: RoundedRectangle(cornerRadius: 6, style: .continuous),
-                    style: .clear,
-                    tint: accent ? Color.accentColor.opacity(0.14) : nil,
-                    fallbackFill: accent ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.05),
-                    fallbackStroke: accent ? Color.accentColor.opacity(0.20) : Color.primary.opacity(0.09)
-                )
-            )
-    }
-}
+// MARK: - 原生紧凑底栏
 
 struct HintStrip: View {
     @EnvironmentObject var model: AppModel
     let hints: [(String, String, String)]
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 10) {
             ForEach(hints.indices, id: \.self) { i in
                 let hint = hints[i]
-                HStack(spacing: 4) {
+                HStack(spacing: 3.5) {
                     KeyCap(text: hint.0)
                     Text(model.t(hint.1, hint.2))
                         .font(.system(size: 11, weight: .regular))
@@ -472,49 +501,27 @@ struct HintStrip: View {
     }
 }
 
-struct PressableButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.97 : 1)
-            .opacity(configuration.isPressed ? 0.85 : 1)
-            .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
-    }
-}
-
-struct ScreenshotPill: View {
-    @EnvironmentObject var model: AppModel
+private struct FooterIconButton: View {
+    let icon: String
+    let help: String
+    let action: () -> Void
     @State private var hover = false
 
     var body: some View {
-        Button {
-            model.requestScreenshot()
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "camera.viewfinder")
-                    .font(.system(size: 12, weight: .regular))
-                Text(model.t("Screenshot", "截图"))
-                    .font(.system(size: 11.5, weight: .regular))
-                    .fixedSize()
-                if let shortcut = model.activeShortcut(.screenshot) {
-                    KeyCap(text: shortcut.label, accent: true)
-                }
-            }
-            .foregroundStyle(Color.accentColor)
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .background(
-                GlassBackdrop(
-                    shape: Capsule(),
-                    tint: Color.accentColor.opacity(hover ? 0.30 : 0.18),
-                    interactive: true,
-                    fallbackFill: Color.accentColor.opacity(hover ? 0.20 : 0.11),
-                    fallbackStroke: Color.accentColor.opacity(hover ? 0.42 : 0.22)
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(hover ? Color.primary : Color.secondary)
+                .frame(width: 24, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color.primary.opacity(hover ? 0.08 : 0))
                 )
-            )
         }
-        .buttonStyle(PressableButtonStyle())
+        .buttonStyle(.plain)
         .onHover { hover = $0 }
-        .animation(.easeOut(duration: 0.12), value: hover)
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 
@@ -524,57 +531,70 @@ struct FooterView: View {
     private var hints: [(String, String, String)] {
         [
             model.config.pasteAutomatically ? ("⏎", "Paste", "粘贴") : ("⏎", "Copy", "复制"),
-            model.config.pasteAutomatically ? ("⌥⇧⏎", "Plain", "纯文本") : ("⌥⏎", "Paste", "粘贴"),
-            ("⌥P", "Pin", "固定"),
+            ("⇧⏎", "Plain", "纯文本"),
+            ("⌘P", "Pin", "固定"),
         ]
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            LinearGradient(
-                colors: [Color.clear, Color.primary.opacity(0.025)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+        VStack(spacing: 0) {
             Rectangle()
-                .fill(Color.primary.opacity(0.06))
-                .frame(height: 1)
-            HStack(spacing: 10) {
+                .fill(Color(nsColor: .separatorColor))
+                .frame(height: 0.5)
+
+            HStack(spacing: 8) {
                 if let notice = model.notice {
-                    HStack(spacing: 7) {
+                    HStack(spacing: 5) {
                         Image(systemName: notice.kind == .warning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                            .font(.system(size: 13, weight: .regular))
+                            .font(.system(size: 11.5))
                         Text(notice.text)
-                            .font(.system(size: 12, weight: .regular))
+                            .font(.system(size: 11.5, weight: .medium))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(notice.kind == .warning ? Color.orange : Color.accentColor)
-                    .transition(.opacity.combined(with: .move(edge: .leading)))
-                    Spacer(minLength: 6)
+                    .foregroundStyle(notice.kind == .warning ? Color.orange : Color.secondary)
+                    Spacer(minLength: 4)
                 } else {
                     HintStrip(hints: hints)
                     if model.selectedID != nil {
                         Button(action: model.enterPreview) {
-                            HintStrip(hints: [("⌃Space", "Preview", "预览")])
+                            HStack(spacing: 3.5) {
+                                KeyCap(text: "⌘Y")
+                                Text(model.t("Preview", "预览"))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         .buttonStyle(PressableButtonStyle())
-                        .help(model.t("Preview selected item", "预览所选条目"))
+                        .help(model.t("Quick Look (⌘Y)", "快速预览 (⌘Y)"))
                         .accessibilityLabel(model.t("Preview selected item", "预览所选条目"))
                     }
-                    Spacer(minLength: 6)
+                    Spacer(minLength: 4)
                 }
-                ScreenshotPill()
+
+                HStack(spacing: 2) {
+                    let shotShortcut = model.activeShortcut(.screenshot).map { " (\($0.label))" } ?? ""
+                    FooterIconButton(
+                        icon: "camera.viewfinder",
+                        help: model.t("Capture Screenshot", "快捷截图") + shotShortcut
+                    ) {
+                        model.requestScreenshot()
+                    }
+                    FooterIconButton(
+                        icon: "gearshape",
+                        help: model.t("Settings (⌘,)", "偏好设置 (⌘,)")
+                    ) {
+                        model.onOpenSettings?()
+                    }
+                }
             }
-            .padding(.horizontal, 14)
-            .frame(height: Metrics.footerHeight)
-            .padding(.top, 1)
+            .padding(.horizontal, 11)
+            .frame(height: Metrics.footerHeight - 0.5)
         }
         .frame(height: Metrics.footerHeight)
-        .animation(.easeOut(duration: 0.18), value: model.notice)
     }
 }
 
-// MARK: - Preview
+// MARK: - 快速查看预览视图（Quick Look 风格）
 
 struct PreviewView: View {
     @EnvironmentObject var model: AppModel
@@ -584,15 +604,16 @@ struct PreviewView: View {
             VStack(spacing: 0) {
                 PreviewHeader(item: item)
                 Rectangle()
-                    .fill(Color.primary.opacity(0.06))
-                    .frame(height: 1)
+                    .fill(Color(nsColor: .separatorColor))
+                    .frame(height: 0.5)
                 PreviewContent(item: item)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 12)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 10)
+                    .padding(.bottom, 8)
                     .frame(maxHeight: .infinity)
-                PreviewStats(item: item)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
+                PreviewMetaBar(item: item)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
                 if model.config.showFooter {
                     PreviewFooter(item: item)
                 }
@@ -615,71 +636,69 @@ private struct PreviewHeader: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            Button {
-                model.leavePreview()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "chevron.left").font(.system(size: 11, weight: .regular))
-                    Text(model.t("Back", "返回")).font(.system(size: 12, weight: .regular))
+        HStack(spacing: 8) {
+            Button(action: model.leavePreview) {
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(model.t("Back", "返回"))
+                        .font(.system(size: 12, weight: .regular))
                 }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 10)
-                .frame(height: 28)
-                .background(
-                    GlassBackdrop(
-                        shape: Capsule(),
-                        interactive: true,
-                        fallbackFill: Color.primary.opacity(0.05),
-                        fallbackStroke: Color.primary.opacity(0.08)
-                    )
-                )
             }
-            .buttonStyle(PressableButtonStyle())
+            .buttonStyle(.bordered)
+            .controlSize(.small)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(primaryLine(item, special: false, lang: model.lang))
-                    .font(.system(size: 14, weight: .regular))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                HStack(spacing: 5) {
-                    if model.config.showApplicationIcons, item.kind != "text",
+                HStack(spacing: 4) {
+                    if model.config.showApplicationIcons,
                        let icon = appIcon(forBundle: item.sourceBundleId), !item.isScreenshot {
-                        Image(nsImage: icon).resizable().interpolation(.high).frame(width: 12, height: 12)
+                        Image(nsImage: icon)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 12, height: 12)
                     }
                     Text(subtitle)
-                        .font(.system(size: 11, weight: .regular))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             }
+            .padding(.leading, 2)
 
             Spacer(minLength: 6)
 
-            if item.kind == "image" {
-                HeaderIconButton(
-                    icon: "macwindow.on.rectangle",
-                    tint: .secondary,
-                    active: false,
-                    help: model.t("Pin to desktop", "钉在桌面")
+            HStack(spacing: 2) {
+                if item.kind == "image" {
+                    ToolbarIconButton(
+                        icon: "macwindow.on.rectangle",
+                        active: false,
+                        help: model.t("Pin to Desktop", "贴在桌面")
+                    ) {
+                        model.pinImageToDesktop(item: item)
+                    }
+                }
+                ToolbarIconButton(
+                    icon: item.pinned ? "pin.fill" : "pin",
+                    active: item.pinned,
+                    help: item.pinned ? model.t("Unpin (⌘P)", "取消固定 (⌘P)") : model.t("Pin (⌘P)", "固定 (⌘P)")
                 ) {
-                    model.pinImageToDesktop(item: item)
+                    model.togglePin(id: item.id)
+                }
+                ToolbarIconButton(
+                    icon: "trash",
+                    active: false,
+                    help: model.t("Delete (⌘⌫)", "删除 (⌘⌫)")
+                ) {
+                    model.delete(id: item.id)
                 }
             }
-            HeaderIconButton(
-                icon: item.pinned ? "pin.fill" : "pin",
-                tint: item.pinned ? Color.accentColor : Color.secondary,
-                active: item.pinned,
-                help: item.pinned ? model.t("Unpin", "取消固定") : model.t("Pin", "固定")
-            ) {
-                model.togglePin(id: item.id)
-            }
-            HeaderIconButton(icon: "trash", tint: .secondary, active: false, help: model.t("Delete", "删除")) {
-                model.delete(id: item.id)
-            }
         }
-        .padding(.horizontal, 14)
-        .frame(height: 54)
+        .padding(.horizontal, 12)
+        .frame(height: 44)
     }
 
     private var subtitle: String {
@@ -689,13 +708,12 @@ private struct PreviewHeader: View {
         }
         if item.hasRich { parts.append("RTF/HTML") }
         if item.pinned { parts.append(model.t("Pinned", "已固定")) }
-        return parts.joined(separator: "  ·  ")
+        return parts.joined(separator: " · ")
     }
 }
 
-private struct HeaderIconButton: View {
+private struct ToolbarIconButton: View {
     let icon: String
-    let tint: Color
     let active: Bool
     let help: String
     let action: () -> Void
@@ -704,20 +722,13 @@ private struct HeaderIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 12, weight: .regular))
-                .foregroundStyle(active || hover ? (active ? Color.accentColor : Color.primary) : tint)
-                .frame(width: 28, height: 28)
-                .background {
-                    if active || hover {
-                        GlassBackdrop(
-                            shape: Circle(),
-                            tint: active ? Color.accentColor.opacity(0.22) : nil,
-                            interactive: true,
-                            fallbackFill: active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.07),
-                            fallbackStroke: Color.primary.opacity(0.08)
-                        )
-                    }
-                }
+                .font(.system(size: 12.5, weight: .regular))
+                .foregroundStyle(active ? Color.accentColor : (hover ? Color.primary : Color.secondary))
+                .frame(width: 26, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(active ? Color.accentColor.opacity(0.14) : Color.primary.opacity(hover ? 0.08 : 0))
+                )
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
@@ -731,12 +742,8 @@ private struct PreviewContent: View {
 
     var body: some View {
         ZStack {
-            GlassBackdrop(
-                shape: RoundedRectangle(cornerRadius: 16, style: .continuous),
-                style: .clear,
-                fallbackFill: Color.primary.opacity(0.035),
-                fallbackStroke: Color.primary.opacity(0.07)
-            )
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color(nsColor: .textBackgroundColor).opacity(0.48))
             switch item.kind {
             case "image":
                 imageContent
@@ -746,85 +753,82 @@ private struct PreviewContent: View {
                 textContent
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
+        )
     }
 
     @ViewBuilder private var imageContent: some View {
         if let image = model.image(item.id) {
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fit)
-                .padding(12)
-                .shadow(color: Color.black.opacity(0.16), radius: 10, y: 4)
+            ZStack(alignment: .topTrailing) {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if !model.hasFullImage(item.id) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .padding(8)
+                }
+            }
+            .task(id: item.id) { model.loadFullImageIfNeeded(item.id) }
         } else {
             ProgressView()
                 .controlSize(.small)
-                .task(id: item.id) { model.loadImageIfNeeded(item.id) }
+                .task(id: item.id) { model.loadFullImageIfNeeded(item.id) }
         }
     }
 
     @ViewBuilder private var textContent: some View {
         let text = item.text ?? ""
         if let color = parseHexColor(text) {
-            VStack(spacing: 14) {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+            VStack(spacing: 12) {
+                Spacer(minLength: 0)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(Color(nsColor: color))
-                    .frame(width: 88, height: 88)
+                    .frame(width: 80, height: 80)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.15), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
                     )
-                    .shadow(color: Color(nsColor: color).opacity(0.4), radius: 12, y: 5)
+                    .shadow(color: Color.black.opacity(0.12), radius: 8, y: 3)
                 Text(text.trimmingCharacters(in: .whitespacesAndNewlines))
-                    .font(.system(size: 15, weight: .regular, design: .monospaced))
+                    .font(.system(size: 14, weight: .medium, design: .monospaced))
                     .textSelection(.enabled)
                 Spacer(minLength: 0)
             }
-            .padding(.top, 18)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             let display = text.isEmpty ? model.t("(empty)", "（空文本）") : text
-            let isShort = display.count < 420 && display.split(separator: "\n").count <= 8
-            if isShort {
-                VStack {
-                    Spacer(minLength: 0)
-                    Text(display)
-                        .font(.system(size: 15, weight: .regular))
-                        .lineSpacing(4)
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 22)
-                    Spacer(minLength: 0)
-                }
-                .padding(.vertical, 14)
-            } else {
-                ScrollView(.vertical, showsIndicators: false) {
-                    Text(display)
-                        .font(.system(size: 13.5))
-                        .lineSpacing(3)
-                        .foregroundStyle(.primary)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                }
+            let isCode = looksLikeCode(display)
+            ScrollView(.vertical, showsIndicators: true) {
+                Text(display)
+                    .font(.system(size: isCode ? 12.5 : 13, design: isCode ? .monospaced : .default))
+                    .lineSpacing(3)
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
             }
         }
     }
 
     @ViewBuilder private var filesContent: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 8) {
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 4) {
                 ForEach(Array(item.filePaths.enumerated()), id: \.offset) { _, path in
-                    HStack(spacing: 10) {
+                    HStack(spacing: 9) {
                         Image(nsImage: fileIcon(for: path))
                             .resizable()
                             .interpolation(.high)
-                            .frame(width: 32, height: 32)
-                        VStack(alignment: .leading, spacing: 2) {
+                            .frame(width: 26, height: 26)
+                        VStack(alignment: .leading, spacing: 1.5) {
                             Text(URL(fileURLWithPath: path).lastPathComponent)
-                                .font(.system(size: 13, weight: .regular))
+                                .font(.system(size: 12.5, weight: .medium))
                                 .lineLimit(1)
                             Text(path)
                                 .font(.system(size: 10.5, design: .monospaced))
@@ -834,66 +838,43 @@ private struct PreviewContent: View {
                         }
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
                     .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Color.primary.opacity(0.045))
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.primary.opacity(0.04))
                     )
                 }
             }
-            .padding(10)
+            .padding(8)
         }
     }
 }
 
-private struct PreviewStats: View {
+/// 预览底部单行紧凑元数据栏，取代原先臃肿的四宫格卡片。
+private struct PreviewMetaBar: View {
     @EnvironmentObject var model: AppModel
     let item: EngineItem
 
     var body: some View {
-        HStack(spacing: 8) {
-            StatCell(icon: "clock", title: model.t("Last copied", "最近复制"), value: relativeTime(item.lastCopiedAt, model.lang))
-            StatCell(icon: "clock.arrow.circlepath", title: model.t("First copied", "首次复制"), value: relativeTime(item.createdAt, model.lang))
-            StatCell(icon: "square.on.square", title: model.t("Copies", "复制次数"), value: "×\(item.copyCount)")
-            StatCell(icon: "internaldrive", title: model.t("Size", "大小"), value: humanSize(item.sizeBytes))
-        }
-    }
-}
-
-private struct StatCell: View {
-    let icon: String
-    let title: String
-    let value: String
-
-    var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: icon)
-                .font(.system(size: 11, weight: .regular))
-                .foregroundStyle(.tertiary)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.system(size: 9.5, weight: .regular))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                Text(value)
-                    .font(.system(size: 11.5, weight: .regular))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+        HStack(spacing: 6) {
+            Text("\(model.t("Copied", "最近复制")) \(relativeTime(item.lastCopiedAt, model.lang))")
+            Text("·").foregroundStyle(.quaternary)
+            Text("\(model.t("Created", "首次")) \(relativeTime(item.createdAt, model.lang))")
+            if item.copyCount > 1 {
+                Text("·").foregroundStyle(.quaternary)
+                Text("×\(item.copyCount)")
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 4)
+            if item.kind == "text", item.textChars > 0 {
+                Text("\(item.textChars) \(model.t("chars", "字符"))")
+                Text("·").foregroundStyle(.quaternary)
+            }
+            Text(humanSize(item.sizeBytes))
+                .monospacedDigit()
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            GlassBackdrop(
-                shape: RoundedRectangle(cornerRadius: 12, style: .continuous),
-                style: .clear,
-                fallbackFill: Color.primary.opacity(0.04),
-                fallbackStroke: Color.primary.opacity(0.06)
-            )
-        )
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
     }
 }
 
@@ -904,48 +885,26 @@ private struct PreviewFooter: View {
     var body: some View {
         let hints: [(String, String, String)] = [
             ("↑↓", "Switch", "切换"),
-            ("⌥P", "Pin", "固定"),
-            ("⌥⌫", "Delete", "删除"),
-            model.config.pasteAutomatically ? ("⌥⇧⏎", "Plain", "纯文本") : ("⌥⏎", "Paste", "粘贴"),
+            ("Space", "Close", "返回"),
+            ("⇧⏎", "Plain", "纯文本"),
         ]
-        ZStack(alignment: .top) {
-            LinearGradient(
-                colors: [Color.clear, Color.primary.opacity(0.025)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+        VStack(spacing: 0) {
             Rectangle()
-                .fill(Color.primary.opacity(0.06))
-                .frame(height: 1)
-            HStack(spacing: 10) {
+                .fill(Color(nsColor: .separatorColor))
+                .frame(height: 0.5)
+            HStack(spacing: 8) {
                 HintStrip(hints: hints)
                 Spacer(minLength: 6)
                 Button {
-                    model.copyItem(id: item.id, paste: false, plain: false, close: true)
+                    model.copyItem(id: item.id, paste: model.config.pasteAutomatically, plain: false, close: true)
                 } label: {
-                    HStack(spacing: 5) {
-                        Text(model.t("Copy", "复制"))
-                            .font(.system(size: 11.5, weight: .regular))
-                        KeyCap(text: "⏎", accent: true)
-                    }
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .background(
-                        GlassBackdrop(
-                            shape: Capsule(),
-                            tint: Color.accentColor.opacity(0.22),
-                            interactive: true,
-                            fallbackFill: Color.accentColor.opacity(0.13),
-                            fallbackStroke: Color.accentColor.opacity(0.26)
-                        )
-                    )
+                    Text(model.config.pasteAutomatically ? model.t("Paste (⏎)", "粘贴 (⏎)") : model.t("Copy (⏎)", "复制 (⏎)"))
                 }
-                .buttonStyle(PressableButtonStyle())
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
-            .padding(.horizontal, 14)
-            .frame(height: Metrics.footerHeight)
-            .padding(.top, 1)
+            .padding(.horizontal, 12)
+            .frame(height: Metrics.footerHeight - 0.5)
         }
         .frame(height: Metrics.footerHeight)
     }

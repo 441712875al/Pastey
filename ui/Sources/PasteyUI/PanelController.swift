@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 final class PasteyPanel: NSPanel {
@@ -6,13 +7,14 @@ final class PasteyPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// Owns the floating SwiftUI popup panel, positions it, handles focus loss and
-/// hosts the regular Preferences window.
-final class PanelController: NSObject, NSWindowDelegate {
+/// 管理剪贴板浮动面板与原生 macOS 偏好设置窗口（配备原生 `.preference` 样式 `NSToolbar`）。
+final class PanelController: NSObject, NSWindowDelegate, NSToolbarDelegate {
     private let model: AppModel
     private let panel: PasteyPanel
     private let hostingView: NSHostingView<AnyView>
     private var settingsWindow: NSWindow?
+    private var settingsToolbar: NSToolbar?
+    private var tabSubscription: AnyCancellable?
     private var keyMonitor: Any?
     private var prevApp: NSRunningApplication?
     private var topLeft: NSPoint?
@@ -57,10 +59,16 @@ final class PanelController: NSObject, NSWindowDelegate {
         model.onLayoutChange = { [weak self] in self?.layoutChanged() }
         model.onStatusChange = { [weak self] in
             self?.refreshAppearance()
-            self?.refreshSettingsTitle()
+            self?.syncSettingsToolbar()
             self?.statusController?.update()
         }
         model.onQuit = { NSApp.terminate(nil) }
+
+        tabSubscription = model.$settingsTab.sink { [weak self] tabID in
+            DispatchQueue.main.async {
+                self?.syncSettingsToolbar(tabID: tabID)
+            }
+        }
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             guard let self, self.panel.isVisible, self.panel.isKeyWindow else { return event }
@@ -72,11 +80,11 @@ final class PanelController: NSObject, NSWindowDelegate {
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
     }
 
-    // MARK: Show / hide
+    // MARK: - 浮动面板显示与隐藏
 
     func togglePopup() {
         if panel.isVisible {
-            hide(reactivatePrevious: true)
+            _ = hide(reactivatePrevious: true)
         } else {
             showPopup()
         }
@@ -100,7 +108,6 @@ final class PanelController: NSObject, NSWindowDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.panel.isVisible else { return }
             self.panel.makeFirstResponder(self.hostingView)
-            self.model.focusTick += 1
             if ProcessInfo.processInfo.environment["PASTEY_DEBUG_FOCUS"] != nil {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
                     guard let self else { return }
@@ -112,31 +119,32 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    func hide(reactivatePrevious: Bool) {
+    @discardableResult
+    func hide(reactivatePrevious: Bool) -> pid_t? {
         guard panel.isVisible || model.panelVisible else {
-            if reactivatePrevious { activatePreviousApp() }
-            return
+            return reactivatePrevious ? activatePreviousApp() : nil
         }
         if let topLeft { lastPosition = topLeft }
         panel.orderOut(nil)
         model.panelDidHide()
         if reactivatePrevious {
-            activatePreviousApp()
+            return activatePreviousApp()
         } else {
             prevApp = nil
+            return nil
         }
     }
 
     func appResignedActive() {
         if panel.isVisible {
-            hide(reactivatePrevious: false)
+            _ = hide(reactivatePrevious: false)
         }
     }
 
     func windowDidResignKey(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === panel else { return }
         if panel.isVisible {
-            hide(reactivatePrevious: false)
+            _ = hide(reactivatePrevious: false)
         }
     }
 
@@ -147,14 +155,17 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func activatePreviousApp() {
+    @discardableResult
+    private func activatePreviousApp() -> pid_t? {
+        let targetPID = prevApp?.processIdentifier
         if let app = prevApp {
             app.activate(options: [.activateAllWindows])
         }
         prevApp = nil
+        return targetPID
     }
 
-    // MARK: Layout
+    // MARK: - 面板定位与尺寸计算
 
     func layoutChanged() {
         guard panel.isVisible else { return }
@@ -206,7 +217,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             candidate = NSPoint(x: vf.midX - width / 2, y: vf.midY + height / 2)
         case .menuIcon:
             if let frame = statusController?.buttonFrameInScreen {
-                candidate = NSPoint(x: frame.midX - width / 2, y: frame.minY - 4)
+                candidate = NSPoint(x: frame.midX - width / 2, y: frame.minY - 6)
             } else {
                 candidate = NSPoint(x: mouse.x - width / 2, y: mouse.y - 12)
             }
@@ -220,42 +231,99 @@ final class PanelController: NSObject, NSWindowDelegate {
         topLeft = clampTopLeft(candidate, width: width, height: height)
     }
 
-    // MARK: Settings window
+    // MARK: - 原生 macOS 偏好设置窗口（NSToolbar .preference）
 
     func openSettings() {
         if panel.isVisible {
-            hide(reactivatePrevious: false)
+            _ = hide(reactivatePrevious: false)
         }
         if settingsWindow == nil {
             let window = NSWindow(
                 contentRect: NSRect(origin: .zero, size: SettingsView.size),
-                styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+                styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false
             )
             window.isReleasedWhenClosed = false
-            window.isOpaque = false
-            window.backgroundColor = .clear
-            window.titlebarAppearsTransparent = true
-            window.titleVisibility = .hidden
-            window.isMovableByWindowBackground = true
+            window.toolbarStyle = .preference
+
+            let toolbar = NSToolbar(identifier: "PasteyPreferencesToolbar")
+            toolbar.delegate = self
+            toolbar.allowsUserCustomization = false
+            toolbar.autosavesConfiguration = false
+            toolbar.displayMode = .iconAndLabel
+            window.toolbar = toolbar
+            self.settingsToolbar = toolbar
+
             let content = NSHostingView(rootView: SettingsView().environmentObject(model))
-            content.sizingOptions = []
-            content.safeAreaRegions = []
+            content.frame = NSRect(origin: .zero, size: SettingsView.size)
             window.contentView = content
+            window.setContentSize(SettingsView.size)
             window.center()
-            window.setFrameAutosaveName("PasteySettingsWindow")
-            // The content extends under the title bar, so size the whole window.
-            var frame = window.frame
-            frame.origin.y = frame.maxY - SettingsView.size.height
-            frame.size = SettingsView.size
-            window.setFrame(frame, display: false)
+            window.setFrameAutosaveName("PasteyNativePreferencesWindow")
             settingsWindow = window
         }
-        refreshSettingsTitle()
+        syncSettingsToolbar(tabID: model.settingsTab)
         model.settingsOpen = true
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func syncSettingsToolbar(tabID: String? = nil) {
+        guard let window = settingsWindow else { return }
+        let activeID = tabID ?? model.settingsTab
+        let tab = SettingsCatalog.tab(for: activeID)
+        let identifier = NSToolbarItem.Identifier(tab.id)
+        if settingsToolbar?.selectedItemIdentifier != identifier {
+            settingsToolbar?.selectedItemIdentifier = identifier
+        }
+        window.title = model.t(tab.en, tab.zh)
+        if let items = settingsToolbar?.items {
+            for item in items {
+                let info = SettingsCatalog.tab(for: item.itemIdentifier.rawValue)
+                let label = model.t(info.en, info.zh)
+                if item.label != label {
+                    item.label = label
+                    item.paletteLabel = label
+                }
+            }
+        }
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsCatalog.tabs.map { NSToolbarItem.Identifier($0.id) }
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsCatalog.tabs.map { NSToolbarItem.Identifier($0.id) }
+    }
+
+    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsCatalog.tabs.map { NSToolbarItem.Identifier($0.id) }
+    }
+
+    func toolbar(
+        _ toolbar: NSToolbar,
+        itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        let info = SettingsCatalog.tab(for: itemIdentifier.rawValue)
+        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+        let label = model.t(info.en, info.zh)
+        item.label = label
+        item.paletteLabel = label
+        item.image = NSImage(systemSymbolName: info.icon, accessibilityDescription: label)
+        item.target = self
+        item.action = #selector(selectSettingsTab(_:))
+        return item
+    }
+
+    @objc private func selectSettingsTab(_ sender: NSToolbarItem) {
+        let id = sender.itemIdentifier.rawValue
+        if model.settingsTab != id {
+            model.settingsTab = id
+        }
+        syncSettingsToolbar(tabID: id)
     }
 
     private func refreshAppearance() {
@@ -266,14 +334,10 @@ final class PanelController: NSObject, NSWindowDelegate {
         appliedAppearance = appearance
     }
 
-    private func refreshSettingsTitle() {
-        settingsWindow?.title = model.t("Pastey Settings", "Pastey 设置")
-    }
-
-    // MARK: Dev / test helpers
+    // MARK: - 开发与测试辅助访问器
 
     var panelView: NSView { panel.contentView ?? hostingView }
-    var settingsContentView: NSView? { settingsWindow?.contentView }
+    var settingsContentView: NSView? { settingsWindow?.contentView?.superview ?? settingsWindow?.contentView }
     var isSettingsVisible: Bool { settingsWindow?.isVisible ?? false }
     var isPanelVisible: Bool { panel.isVisible }
     var popupFrame: NSRect { panel.frame }

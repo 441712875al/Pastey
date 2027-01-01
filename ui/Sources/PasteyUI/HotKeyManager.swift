@@ -63,22 +63,45 @@ struct Shortcut: Hashable {
     var label: String {
         let key = Self.keyNames[keyCode] ?? ""
         return Self.flags.filter { modifiers & $0.1 != 0 }.map { $0.3 }.joined()
-            + keyLabel(key)
+            + Self.cachedKeyLabel(keyCode: keyCode, fallback: key)
     }
 
-    // Use the active keyboard layout for display. The saved token identifies a
-    // physical key, so it can still be loaded after switching input sources.
-    private func keyLabel(_ key: String) -> String {
-        if key.count > 1 {
-            return ["space": "Space", "up": "↑", "down": "↓", "left": "←", "right": "→"][key]
-                ?? key.uppercased()
+    private static var labelCacheSourceID: String = ""
+    private static var labelCache: [UInt32: String] = [:]
+
+    /// 按当前输入法键盘布局缓存键帽显示字符，避免视图刷新时频繁调用 Carbon TIS 接口。
+    private static func cachedKeyLabel(keyCode: UInt32, fallback: String) -> String {
+        if let special = specialLabels[fallback] {
+            return special
+        }
+        if fallback.count > 1 {
+            return fallback.uppercased()
         }
         let source = TISCopyCurrentKeyboardLayoutInputSource().takeRetainedValue()
+        let sourceID: String
+        if let idPtr = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) {
+            sourceID = Unmanaged<CFString>.fromOpaque(idPtr).takeUnretainedValue() as String
+        } else {
+            sourceID = "default"
+        }
+        if sourceID != labelCacheSourceID {
+            labelCacheSourceID = sourceID
+            labelCache.removeAll(keepingCapacity: true)
+        }
+        if let cached = labelCache[keyCode] {
+            return cached
+        }
+        let resolved = translateKey(source: source, keyCode: keyCode, fallback: fallback)
+        labelCache[keyCode] = resolved
+        return resolved
+    }
+
+    private static func translateKey(source: TISInputSource, keyCode: UInt32, fallback: String) -> String {
         guard let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else {
-            return key.uppercased()
+            return fallback.uppercased()
         }
         let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue()
-        guard let bytes = CFDataGetBytePtr(data) else { return key.uppercased() }
+        guard let bytes = CFDataGetBytePtr(data) else { return fallback.uppercased() }
         let layout = UnsafeRawPointer(bytes).assumingMemoryBound(to: UCKeyboardLayout.self)
         var deadKeyState: UInt32 = 0
         var length = 0
@@ -89,8 +112,20 @@ struct Shortcut: Hashable {
         )
         return status == noErr && length > 0
             ? String(decoding: characters.prefix(length), as: UTF16.self).uppercased()
-            : key.uppercased()
+            : fallback.uppercased()
     }
+
+    private static let specialLabels: [String: String] = [
+        "space": "Space",
+        "return": "↩",
+        "tab": "⇥",
+        "delete": "⌫",
+        "forwarddelete": "⌦",
+        "up": "↑",
+        "down": "↓",
+        "left": "←",
+        "right": "→",
+    ]
 
     private static let keyNames = Dictionary(uniqueKeysWithValues: keyCodes.map { ($0.value, $0.key) })
     private static let keyCodes: [String: UInt32] = [
@@ -107,7 +142,10 @@ struct Shortcut: Hashable {
         "o": UInt32(kVK_ANSI_O), "u": UInt32(kVK_ANSI_U), "i": UInt32(kVK_ANSI_I),
         "p": UInt32(kVK_ANSI_P), "l": UInt32(kVK_ANSI_L), "j": UInt32(kVK_ANSI_J),
         "k": UInt32(kVK_ANSI_K), "n": UInt32(kVK_ANSI_N), "m": UInt32(kVK_ANSI_M),
-        "space": UInt32(kVK_Space), ",": UInt32(kVK_ANSI_Comma), ".": UInt32(kVK_ANSI_Period),
+        "space": UInt32(kVK_Space), "return": UInt32(kVK_Return),
+        "tab": UInt32(kVK_Tab), "delete": UInt32(kVK_Delete),
+        "forwarddelete": UInt32(kVK_ForwardDelete),
+        ",": UInt32(kVK_ANSI_Comma), ".": UInt32(kVK_ANSI_Period),
         "/": UInt32(kVK_ANSI_Slash), "[": UInt32(kVK_ANSI_LeftBracket),
         "]": UInt32(kVK_ANSI_RightBracket), "\\": UInt32(kVK_ANSI_Backslash),
         "-": UInt32(kVK_ANSI_Minus), "=": UInt32(kVK_ANSI_Equal), "`": UInt32(kVK_ANSI_Grave),
@@ -121,8 +159,7 @@ struct Shortcut: Hashable {
     ]
 }
 
-/// Owns Carbon registrations and replaces bindings only after every changed
-/// shortcut is available. Existing registrations can be reused when swapping.
+/// 管理 Carbon 全局快捷键注册：仅当新快捷键全部校验通过并可注册时才替换旧绑定。
 final class HotKeyManager {
     enum Failure {
         case invalid, duplicate, unavailable

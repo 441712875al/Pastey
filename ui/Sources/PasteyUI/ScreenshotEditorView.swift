@@ -8,6 +8,7 @@ struct EditorActions {
     let cancel: () -> Void
 }
 
+/// 截图标注窗口视图：采用贴合 macOS 原生截图 HUD 浮动工具条的紧凑深色视觉风格。
 struct ScreenshotEditorView: View {
     @ObservedObject var model: EditorModel
     let actions: EditorActions
@@ -20,9 +21,9 @@ struct ScreenshotEditorView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
                 )
-                .shadow(color: Color.black.opacity(0.35), radius: 10, y: 3)
+                .shadow(color: Color.black.opacity(0.28), radius: 8, y: 2)
 
             EditorToolbar(model: model, actions: actions)
                 .frame(height: 44)
@@ -30,10 +31,10 @@ struct ScreenshotEditorView: View {
         .padding(12)
         .frame(width: windowWidth, height: windowHeight, alignment: .center)
         .background(WindowSurface(material: material, role: .editor))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.16), lineWidth: 0.5)
         )
         .environment(\.colorScheme, .dark)
     }
@@ -48,17 +49,18 @@ private struct EditorToolbar: View {
     @State private var showStyle = false
 
     var body: some View {
-        HStack(spacing: 4) {
-            ForEach(EditorTool.allCases) { tool in
-                EditorToolButton(tool: tool, model: model, selected: model.tool == tool) {
-                    model.selectTool(tool)
+        HStack(spacing: 3) {
+            HStack(spacing: 2) {
+                ForEach(EditorTool.allCases) { tool in
+                    EditorToolButton(tool: tool, model: model, selected: model.tool == tool) {
+                        model.selectTool(tool)
+                    }
                 }
             }
 
-            Rectangle()
-                .fill(Color.white.opacity(0.12))
-                .frame(width: 1, height: 22)
-                .padding(.horizontal, 4)
+            Divider()
+                .frame(height: 18)
+                .padding(.horizontal, 5)
 
             Button {
                 showStyle.toggle()
@@ -66,7 +68,7 @@ private struct EditorToolbar: View {
                 StyleButtonLabel(model: model)
             }
             .buttonStyle(PressableButtonStyle())
-            .help(model.t("Color and stroke", "颜色与粗细"))
+            .help(model.t("Color & Stroke", "颜色与线条粗细"))
             .popover(isPresented: $showStyle, arrowEdge: .bottom) {
                 EditorStylePopover(model: model)
             }
@@ -83,7 +85,7 @@ private struct EditorToolbar: View {
 
             EditorIconButton(
                 icon: "square.and.arrow.down",
-                help: model.t("Save to file (⌘S)", "保存到文件 (⌘S)"),
+                help: model.t("Save as PNG (⌘S)", "保存为 PNG (⌘S)"),
                 enabled: true
             ) {
                 model.commitEditingText()
@@ -94,69 +96,44 @@ private struct EditorToolbar: View {
                 model.commitEditingText()
                 actions.pin()
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "pin.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text(model.t("Pin", "贴图"))
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .fixedSize()
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 9)
-                .frame(height: 30)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.white.opacity(0.10))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
-                )
+                Label(model.t("Pin", "贴图"), systemImage: "pin")
+                    .font(.system(size: 12, weight: .medium))
             }
-            .buttonStyle(PressableButtonStyle())
-            .help(model.t("Pin on top of all windows", "钉在最顶层"))
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .help(model.t("Pin on top of windows", "贴在所有窗口上方"))
 
-            EditorIconButton(
-                icon: "xmark",
-                help: model.t("Cancel (Esc)", "取消 (Esc)"),
-                enabled: true
-            ) {
+            Button {
                 model.commitEditingText()
                 actions.cancel()
+            } label: {
+                Text(model.t("Cancel", "取消"))
+                    .font(.system(size: 12, weight: .regular))
             }
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .help(model.t("Cancel (Esc)", "取消 (Esc)"))
 
             Button {
                 model.commitEditingText()
                 actions.copy()
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .bold))
-                    Text(model.t("Done", "完成"))
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .fixedSize()
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.accentColor)
-                )
+                Label(model.t("Done", "完成"), systemImage: "checkmark")
+                    .font(.system(size: 12, weight: .medium))
             }
-            .buttonStyle(PressableButtonStyle())
-            .help(model.t("Copy and finish (⏎)", "复制并完成 (⏎)"))
-            .padding(.leading, 2)
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+            .help(model.t("Copy to clipboard (⏎)", "复制到剪贴板 (⏎)"))
         }
-        .padding(.horizontal, 8)
-        .frame(height: 44)
+        .padding(.horizontal, 10)
+        .frame(height: 40)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.white.opacity(0.065))
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.black.opacity(0.24))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.12), lineWidth: 0.5)
         )
     }
 }
@@ -171,11 +148,11 @@ private struct EditorToolButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: tool.icon)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(selected ? Color.white : Color.white.opacity(0.78))
-                .frame(width: 32, height: 32)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(selected ? Color.white : Color.white.opacity(0.80))
+                .frame(width: 30, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(selected ? Color.accentColor : Color.white.opacity(hover ? 0.10 : 0.0))
                 )
         }
@@ -191,21 +168,18 @@ private struct StyleButtonLabel: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            ZStack {
-                Circle()
-                    .strokeBorder(Color.white.opacity(0.9), lineWidth: 1.5)
-                    .frame(width: 16, height: 16)
-                Circle()
-                    .fill(Color(nsColor: model.color))
-                    .frame(width: 10, height: 10)
-            }
+            Circle()
+                .fill(Color(nsColor: model.color))
+                .frame(width: 13, height: 13)
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 1.2))
             Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .bold))
-                .foregroundStyle(Color.white.opacity(0.55))
+                .font(.system(size: 8, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.6))
         }
-        .frame(width: 32, height: 32)
+        .padding(.horizontal, 6)
+        .frame(height: 28)
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(Color.white.opacity(hover ? 0.10 : 0.0))
         )
         .onHover { hover = $0 }
@@ -215,12 +189,12 @@ private struct StyleButtonLabel: View {
 private struct EditorStylePopover: View {
     @ObservedObject var model: EditorModel
 
-    private let columns = Array(repeating: GridItem(.fixed(30), spacing: 8), count: 4)
+    private let columns = Array(repeating: GridItem(.fixed(28), spacing: 8), count: 4)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(model.t("Color", "颜色"))
-                .font(.system(size: 11, weight: .semibold))
+        VStack(alignment: .leading, spacing: 10) {
+            Text(model.t("Color", "标注颜色"))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
             LazyVGrid(columns: columns, spacing: 8) {
                 ForEach(EditorPalette.colors.indices, id: \.self) { index in
@@ -230,63 +204,48 @@ private struct EditorStylePopover: View {
                         ZStack {
                             Circle()
                                 .fill(Color(nsColor: EditorPalette.colors[index]))
-                                .frame(width: 22, height: 22)
+                                .frame(width: 20, height: 20)
                                 .overlay(
-                                    Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8)
+                                    Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.8)
                                 )
                             if model.colorIndex == index {
                                 Circle()
-                                    .strokeBorder(Color.white, lineWidth: 2)
-                                    .frame(width: 29, height: 29)
+                                    .strokeBorder(Color.white, lineWidth: 1.8)
+                                    .frame(width: 26, height: 26)
                             }
                         }
-                        .frame(width: 30, height: 30)
+                        .frame(width: 28, height: 28)
                     }
                     .buttonStyle(.plain)
                 }
             }
 
-            Rectangle()
-                .fill(Color.white.opacity(0.10))
-                .frame(height: 1)
+            Divider()
 
-            Text(model.t("Stroke & text size", "粗细与字号"))
-                .font(.system(size: 11, weight: .semibold))
+            Text(model.t("Stroke & Text Size", "线条与字号"))
+                .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.secondary)
-            HStack(spacing: 8) {
-                ForEach(EditorPalette.lineWidths.indices, id: \.self) { index in
-                    let labels = model.lang == .zh ? ["细", "中", "粗"] : ["Thin", "Medium", "Bold"]
-                    Button {
-                        model.selectLineWidth(index)
-                    } label: {
-                        VStack(spacing: 5) {
-                            ZStack {
-                                Capsule()
-                                    .fill(Color.white)
-                                    .frame(width: 20, height: [1.5, 3.0, 5.0][index])
-                            }
-                            .frame(width: 30, height: 14)
-                            Text(labels[index])
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(width: 48, height: 40)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(model.lineWidthIndex == index ? Color.accentColor.opacity(0.85) : Color.white.opacity(0.06))
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
+            Picker(
+                "",
+                selection: Binding(
+                    get: { model.lineWidthIndex },
+                    set: { model.selectLineWidth($0) }
+                )
+            ) {
+                Text(model.t("Thin", "细")).tag(0)
+                Text(model.t("Medium", "中")).tag(1)
+                Text(model.t("Bold", "粗")).tag(2)
             }
+            .labelsHidden()
+            .pickerStyle(.segmented)
 
-            Text(model.t("Shortcuts: 1–6 tools · ⌘Z undo · ⌘S save · ⏎ done", "快捷键：1–6 切换工具 · ⌘Z 撤销 · ⌘S 保存 · ⏎ 完成"))
+            Text(model.t("1–6 tools · ⌘Z undo · ⌘S save · ⏎ done", "1–6 切工具 · ⌘Z 撤销 · ⌘S 保存 · ⏎ 完成"))
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(14)
-        .frame(width: 202)
+        .padding(12)
+        .frame(width: 196)
         .environment(\.colorScheme, .dark)
     }
 }
@@ -301,11 +260,11 @@ private struct EditorIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(enabled ? 0.82 : 0.30))
-                .frame(width: 32, height: 32)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Color.white.opacity(enabled ? 0.85 : 0.30))
+                .frame(width: 30, height: 28)
                 .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(Color.white.opacity(enabled && hover ? 0.10 : 0.0))
                 )
         }
